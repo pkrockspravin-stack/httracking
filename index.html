@@ -1220,6 +1220,13 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     </div>
 
     <div id="meeting-discussion-section" style="display:none;">
+      <div class="lightbox" id="mtg-cal-modal">
+        <div class="modal-box" id="mtg-cal-box" style="max-width:420px;">
+          <button class="lightbox-close" id="mtg-cal-close" type="button">&times;</button>
+          <div id="mtg-cal-content"></div>
+        </div>
+      </div>
+
       <button class="primary add-btn" id="mtg-note-add-btn" type="button">+ New discussion entry</button>
 
       <div class="card mform" id="mtg-note-form">
@@ -1239,6 +1246,17 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
         <div class="btn-row">
           <button class="primary" id="mtg-note-save-btn" type="button">Save entry</button>
           <button class="ghost" id="mtg-note-cancel-btn" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <div class="card" id="mtg-day-nav">
+        <div class="btn-row" style="justify-content:space-between;align-items:center;">
+          <button class="ghost" id="mtg-prev-btn" type="button">&#9664; Previous day</button>
+          <button class="icon-btn accent" id="mtg-cal-btn" type="button">&#128197; <span id="mtg-day-label"></span></button>
+          <button class="ghost" id="mtg-next-btn" type="button">Next day &#9654;</button>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button class="ghost" id="mtg-all-btn" type="button">Show all dates</button>
         </div>
       </div>
 
@@ -3476,12 +3494,97 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     });
   }
 
+  // ---- Previous / next day, and a calendar popup showing the points on each date ----
+  var mtgDayFilter = todayISO();   // "" = show all dates
+  var mtgCalMonth = null;          // {y, m} month shown in the calendar popup
+  function isoAddDays(iso, n) {
+    var p = iso.split("-").map(Number), d = new Date(p[0], p[1] - 1, p[2] + n);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function setMtgDayFilter(iso) { mtgDayFilter = iso; renderMeetingNotes(); }
+  qs("mtg-prev-btn").addEventListener("click", function () { setMtgDayFilter(isoAddDays(mtgDayFilter || todayISO(), -1)); });
+  qs("mtg-next-btn").addEventListener("click", function () { setMtgDayFilter(isoAddDays(mtgDayFilter || todayISO(), 1)); });
+  qs("mtg-all-btn").addEventListener("click", function () { setMtgDayFilter(""); });
+
+  function closeMtgCal() { qs("mtg-cal-modal").classList.remove("show"); }
+  function openMtgCal() {
+    var base = (mtgDayFilter || todayISO()).split("-").map(Number);
+    mtgCalMonth = { y: base[0], m: base[1] - 1 };
+    renderMtgCal(null);
+    qs("mtg-cal-modal").classList.add("show");
+  }
+  qs("mtg-cal-btn").addEventListener("click", openMtgCal);
+  qs("mtg-cal-close").addEventListener("click", closeMtgCal);
+  qs("mtg-cal-modal").addEventListener("click", function (e) { if (e.target === qs("mtg-cal-modal")) closeMtgCal(); });
+
+  // dayIso = null shows the month grid; a date shows that day's points in a popup
+  function renderMtgCal(dayIso) {
+    var typeLabel = MEETING_TYPES.filter(function (t) { return t[0] === meetingType; })[0][1];
+    var all = meetingNoteList(), html;
+    if (dayIso) {
+      var items = all.filter(function (x) { return (x.date || "") === dayIso; }).sort(function (a, b) { return a.n - b.n; });
+      html = '<h2>' + esc(fmtDate(dayIso)) + '</h2><div class="hint">' + esc(typeLabel) + ' meeting · ' + items.length + ' entr' + (items.length === 1 ? 'y' : 'ies') + '</div>';
+      if (!items.length) html += '<div class="empty">No discussion points on this date.</div>';
+      items.forEach(function (x) {
+        html += '<div class="obs-card"><div class="obs-card-top"><span class="obs-seq">#' + x.n + '</span>' +
+          '<span class="obs-section">' + esc(x.title || typeLabel + " meeting") + '</span></div>' +
+          '<div class="obs-body"><ul style="margin:0 0 6px 18px;padding:0;font-size:13px;line-height:1.6;">' +
+          x.points.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + '</ul></div></div>';
+      });
+      html += '<div class="btn-row" style="margin-top:12px;">' +
+        '<button class="ghost" data-back="1" type="button">&#9664; Calendar</button>' +
+        '<button class="primary" data-open="' + dayIso + '" type="button">Show in list</button></div>';
+    } else {
+      var counts = {};
+      all.forEach(function (x) { if (x.date) counts[x.date] = (counts[x.date] || 0) + 1; });
+      var first = new Date(mtgCalMonth.y, mtgCalMonth.m, 1), days = new Date(mtgCalMonth.y, mtgCalMonth.m + 1, 0).getDate();
+      var lead = (first.getDay() + 6) % 7;
+      html = '<h2>' + first.toLocaleString("en-GB", { month: "long", year: "numeric" }) + '</h2>' +
+        '<div class="hint">Tap a date to see its discussion points. Dates with entries are marked.</div>' +
+        '<div class="btn-row" style="justify-content:space-between;">' +
+        '<button class="ghost" data-month="-1" type="button">&#9664; Prev month</button>' +
+        '<button class="ghost" data-month="1" type="button">Next month &#9654;</button></div>' +
+        '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:12px;text-align:center;font-size:12px;">';
+      ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach(function (w) { html += '<div class="sub">' + w + '</div>'; });
+      for (var i = 0; i < lead; i++) html += '<div></div>';
+      for (var d = 1; d <= days; d++) {
+        var iso = mtgCalMonth.y + "-" + String(mtgCalMonth.m + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+        var n = counts[iso] || 0, sel = iso === mtgDayFilter;
+        html += '<button type="button" data-day="' + iso + '" style="padding:8px 0;border-radius:8px;border:1px solid ' +
+          (sel ? 'var(--accent,#c4551f)' : 'var(--border)') + ';background:' + (n ? 'var(--accent-soft,#fbe9df)' : 'transparent') +
+          ';color:var(--text);cursor:pointer;font-weight:' + (n ? '700' : '400') + ';">' + d +
+          (n ? '<div style="font-size:10px;">' + n + '</div>' : '') + '</button>';
+      }
+      html += '</div>';
+    }
+    qs("mtg-cal-content").innerHTML = html;
+  }
+  qs("mtg-cal-content").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.month) {
+      var nd = new Date(mtgCalMonth.y, mtgCalMonth.m + Number(b.dataset.month), 1);
+      mtgCalMonth = { y: nd.getFullYear(), m: nd.getMonth() };
+      renderMtgCal(null);
+    } else if (b.dataset.day) {
+      renderMtgCal(b.dataset.day);
+    } else if (b.dataset.back) {
+      renderMtgCal(null);
+    } else if (b.dataset.open !== undefined) {
+      closeMtgCal();
+      setMtgDayFilter(b.dataset.open);
+    }
+  });
+
   function renderMeetingNotes() {
     var typeLabel = MEETING_TYPES.filter(function (t) { return t[0] === meetingType; })[0][1];
     qs("mtg-note-list-title").innerHTML = typeLabel + ' discussion points <span class="sub" id="mtg-note-count"></span>';
-    var list = meetingNoteList().slice().sort(function (a, b) { return (b.date || "").localeCompare(a.date || "") || b.n - a.n; });
+    var list = meetingNoteList().filter(function (x) { return !mtgDayFilter || (x.date || "") === mtgDayFilter; })
+      .sort(function (a, b) { return (b.date || "").localeCompare(a.date || "") || b.n - a.n; });
+    qs("mtg-day-label").textContent = mtgDayFilter ? fmtDate(mtgDayFilter) : "All dates";
     qs("mtg-note-count").textContent = list.length ? "(" + list.length + ")" : "";
     qs("mtg-note-empty").style.display = list.length ? "none" : "block";
+    qs("mtg-note-empty").textContent = mtgDayFilter ? "No discussion points on " + fmtDate(mtgDayFilter) + "." : "No discussion points recorded yet.";
     qs("mtg-note-list").innerHTML = list.map(function (x) {
       var bullets = x.points.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("");
       return '<div class="obs-card">' +
