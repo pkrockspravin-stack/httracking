@@ -1184,7 +1184,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       <div class="card" id="meeting-grid-card" style="display:none;">
         <h2 id="meeting-grid-title">Attendance</h2>
         <div class="hint" style="margin-bottom:8px;">Tap a cell to cycle P → L → PL → A → blank.</div>
-        <button class="icon-btn accent" id="meeting-share-today-btn" type="button" style="margin-bottom:12px;">💬 Share today's attendance</button>
+        <button class="icon-btn accent" id="meeting-share-today-btn" type="button" style="margin-bottom:12px;">💬 Share today's attendance (Present &amp; Absent)</button>
         <div class="log-scroll">
           <table class="log" id="meeting-grid-table"></table>
         </div>
@@ -3436,6 +3436,46 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     toast(label + (wasEdit ? " updated" : " saved"));
   });
 
+  function mtgNoteText(x) {
+    var typeLabel = meetingLabel();
+    var dd = x.date ? x.date.split("-").reverse().join(".") : "";
+    var lines = ["*" + typeLabel + " meeting – discussion points*"];
+    if (dd) lines.push("Date: " + dd);
+    if (x.title) lines.push("Topic: " + x.title);
+    lines.push("");
+    x.points.forEach(function (p, i) { lines.push((i + 1) + ". " + p); });
+    return lines.join("\n");
+  }
+  function mtgNoteView(x) {
+    var text = mtgNoteText(x).replace(/\*/g, "");
+    var W = 720, pad = 28, lh = 26, cv = document.createElement("canvas"), c = cv.getContext("2d");
+    c.font = "16px Arial";
+    var lines = [];
+    text.split("\n").forEach(function (ln) {
+      if (!ln) { lines.push(""); return; }
+      var cur = "";
+      ln.split(" ").forEach(function (w) {
+        var t = cur ? cur + " " + w : w;
+        if (c.measureText(t).width > W - pad * 2 && cur) { lines.push(cur); cur = "    " + w; } else cur = t;
+      });
+      lines.push(cur);
+    });
+    var headH = 70;
+    cv.width = W; cv.height = headH + pad + lines.length * lh + pad;
+    c = cv.getContext("2d");
+    c.fillStyle = "#ffffff"; c.fillRect(0, 0, cv.width, cv.height);
+    c.fillStyle = "#c4551f"; c.fillRect(0, 0, W, headH);
+    c.fillStyle = "#ffffff"; c.font = "700 22px Arial";
+    c.fillText(meetingLabel() + " meeting – discussion points", pad, 32);
+    c.font = "400 13px Arial"; c.fillText("Heat Treatment Department", pad, 54);
+    c.fillStyle = "#1b2430"; c.font = "16px Arial";
+    lines.forEach(function (ln, i) { c.fillText(ln, pad, headH + pad + 16 + i * lh); });
+    V14.toJpeg(cv).then(function (b) {
+      var f = new File([b], "Meeting-" + meetingType + "-discussion-" + (x.date || todayISO()) + ".jpg", { type: "image/jpeg" });
+      window.qImgModal([cv], [f], meetingLabel() + " discussion #" + x.n);
+    });
+  }
+
   function renderMeetingNotes() {
     var typeLabel = MEETING_TYPES.filter(function (t) { return t[0] === meetingType; })[0][1];
     qs("mtg-note-list-title").innerHTML = typeLabel + ' discussion points <span class="sub" id="mtg-note-count"></span>';
@@ -3454,6 +3494,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
         '<div class="obs-body">' +
           '<ul style="margin:0 0 10px 18px; padding:0; font-size:13px; color:var(--text); line-height:1.6;">' + bullets + '</ul>' +
           '<div class="m-actions">' +
+            '<button class="icon-btn accent" data-act="share" data-id="' + x.id + '">💬 Share</button>' +
+            '<button class="icon-btn" data-act="view" data-id="' + x.id + '">👁 View</button>' +
             '<button class="icon-btn" data-act="edit" data-id="' + x.id + '">✏️ Edit</button>' +
             '<button class="icon-btn danger" data-act="del" data-id="' + x.id + '">🗑️ Delete</button>' +
           '</div>' +
@@ -3469,6 +3511,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     if (i < 0) return;
     var x = list[i], act = btn.dataset.act;
     if (act === "edit") { openMtgNoteForm(x); return; }
+    if (act === "share") { V14.shareWhatsApp(mtgNoteText(x)); return; }
+    if (act === "view") { mtgNoteView(x); return; }
     if (act === "del") {
       if (!window.confirm("Delete discussion entry #" + x.n + "?")) return;
       list.splice(i, 1);
@@ -3507,7 +3551,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 
   function buildTodayAttendanceCanvas(sheet, dayIndex, typeLabel, dateLabel) {
     var W = 720, rowH = 46, headerH = 112, footerH = 74;
-    var people = sheet.people;
+    var people = sheet.people.filter(function (p) { var m = p.marks[dayIndex] || ""; return m === "P" || m === "A"; })
+      .sort(function (a, b) { return (a.marks[dayIndex] === "P" ? 0 : 1) - (b.marks[dayIndex] === "P" ? 0 : 1); });
     var H = headerH + Math.max(people.length, 1) * rowH + footerH;
     var canvas = document.createElement("canvas");
     var ctx = canvas.getContext("2d");
@@ -3531,7 +3576,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     if (!people.length) {
       ctx.fillStyle = "#8a93a0";
       ctx.font = "400 15px Arial";
-      ctx.fillText("No one on this sheet yet.", 26, y + 28);
+      ctx.fillText("No present / absent marked for today.", 26, y + 28);
       y += rowH;
     }
     people.forEach(function (p, i) {
@@ -3560,8 +3605,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     ctx.fillRect(0, y, W, footerH);
     ctx.fillStyle = "#1b2430";
     ctx.font = "700 14px Arial";
-    var summary = "Present " + (counts.P || 0) + "   ·   Late " + (counts.L || 0) + "   ·   Planned leave " + (counts.PL || 0) + "   ·   Absent " + (counts.A || 0);
-    if (counts.blank) summary += "   ·   Not marked " + counts.blank;
+    var summary = "Present " + (counts.P || 0) + "   ·   Absent " + (counts.A || 0);
     ctx.fillText(summary, 24, y + 42);
 
     return canvas;
@@ -3576,6 +3620,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     var dayIndex = d.getDate() - 1;
     var typeLabel = MEETING_TYPES.filter(function (t) { return t[0] === meetingType; })[0][1];
     var dateLabel = d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    var any = sheet.people.some(function (p) { var m = p.marks[dayIndex] || ""; return m === "P" || m === "A"; });
+    if (!any) { toast("Mark today's Present / Absent first."); return; }
     toast("Preparing image…");
     var canvas = buildTodayAttendanceCanvas(sheet, dayIndex, typeLabel, dateLabel);
     canvas.toBlob(function (blob) {
@@ -3583,9 +3629,13 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       var filename = typeLabel.toLowerCase() + "-attendance-" + todayISO() + ".png";
       var file;
       try { file = new File([blob], filename, { type: "image/png" }); } catch (e) { file = null; }
-      var lines = [typeLabel + " meeting attendance — " + dateLabel, ""];
-      sheet.people.forEach(function (p) {
-        lines.push(p.name + (p.dept ? " (" + p.dept + ")" : "") + ": " + (p.marks[dayIndex] || "—"));
+      var lines = ["*" + typeLabel + " meeting attendance*", dateLabel, ""];
+      ["P", "A"].forEach(function (k) {
+        var names = sheet.people.filter(function (p) { return (p.marks[dayIndex] || "") === k; }).map(function (p) { return p.name; });
+        if (!names.length) return;
+        lines.push("*" + (k === "P" ? "Present" : "Absent") + " (" + names.length + ")*");
+        names.forEach(function (n, i) { lines.push((i + 1) + ". " + n); });
+        lines.push("");
       });
       var shareText = lines.join("\n");
       var fallback = function () {
