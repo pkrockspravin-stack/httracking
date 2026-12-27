@@ -13687,6 +13687,7 @@ function dashShareCardHtml(kind, label) {
     </div>
     <div class="muted-note" style="font-size:11px;margin:6px 0 10px;">Leave both empty to share all dates. Only the From/To dates are used.</div>
     <button type="button" class="btn-primary" data-share-kind="${kind}" style="width:100%;">📤 Share ${label} image</button>
+    ${kind === "heater" ? `<button type="button" class="btn-primary" data-share-kind="heater-pic" style="width:100%;margin-top:8px;">🗺 Share schematic picture (date range)</button>` : ""}
   </div>`;
 }
 function dashShareWrap(ctx, text, maxW) {
@@ -13728,14 +13729,62 @@ function dashShareListImage(title, subtitle, sections) {
   layout.forEach((l) => { ctx.font = l.font; ctx.fillStyle = l.color; ctx.fillText(l.text, PAD, l.y); });
   return cv;
 }
+async function dashShareHeaterPicture(from, to, sub) {
+  const inRange = (d) => qIsIso(d) && (!from || d >= from) && (!to || d <= to);
+  const recs = dashSpareHeaterRecords().filter((r) => inRange(r.date));
+  const furnaces = Array.from(new Set(recs.map((r) => String(r.furnace || "").trim().toUpperCase()).filter(Boolean))).sort();
+  if (!furnaces.length) { alert("No heater changes in this date range."); return; }
+  const W = 420, PAD = 16, scale = 2, maxW = W - PAD * 2, IW = maxW, IH = Math.round(IW * 240 / 600);
+  const blocks = [];
+  for (const f of furnaces) {
+    const stats = dashSpareStats(f, recs);
+    const host = document.createElement("div");
+    host.innerHTML = dashSpareSvg(stats, f, true);
+    const svg = host.querySelector("svg");
+    svg.setAttribute("width", 600); svg.setAttribute("height", 240);
+    svg.style.color = "#222";
+    const img = await qSvgToImg(svg);
+    const changes = recs.filter((r) => String(r.furnace || "").trim().toUpperCase() === f)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .map((r) => {
+        const pos = [1, 2, 3, 4].filter((z) => String(r["zone" + z] || "").trim()).map((z) => String(r["zone" + z]).trim().toUpperCase()).join(", ");
+        return dashSpareDate(r.date) + " · " + (pos || "no position") + (r.problem ? " · " + r.problem : "");
+      });
+    blocks.push({ furnace: f, img, changes, positions: Object.keys(stats).length });
+  }
+  const m = document.createElement("canvas").getContext("2d");
+  const layout = []; let y = PAD;
+  const add = (font, color, text, gap) => { m.font = font; dashShareWrap(m, text, maxW).forEach((ln) => { layout.push({ font, color, text: ln, y }); y += gap; }); };
+  add("bold 15px Arial, Helvetica, sans-serif", "#1a1a1a", "Heater changes · schematic", 20);
+  add("11px Arial, Helvetica, sans-serif", "#666", sub, 15);
+  y += 8;
+  blocks.forEach((b) => {
+    add("bold 13px Arial, Helvetica, sans-serif", "#2F6DB5", b.furnace + " · " + b.changes.length + " change(s) in period", 18);
+    b.imgY = y; y += IH + 8;
+    b.changes.forEach((c) => add("12px Arial, Helvetica, sans-serif", "#333", c, 15));
+    y += 12;
+  });
+  add("italic 11px Arial, Helvetica, sans-serif", "#666", "Numbers = changes in the period. Dashed empty circles = no change in the period.", 15);
+  const cv = document.createElement("canvas");
+  cv.width = W * scale; cv.height = (y + PAD) * scale;
+  const ctx = cv.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, y + PAD);
+  ctx.textBaseline = "top";
+  layout.forEach((l) => { ctx.font = l.font; ctx.fillStyle = l.color; ctx.fillText(l.text, PAD, l.y); });
+  blocks.forEach((b) => ctx.drawImage(b.img, PAD, b.imgY, IW, IH));
+  const file = new File([await qToJpeg(cv)], "heater-schematic-" + todayStr() + ".jpg", { type: "image/jpeg" });
+  qImgModal([cv], [file], "Heater schematic");
+}
 async function dashShareFromCard(btn) {
   const card = btn.closest("[data-share-card]");
-  const kind = card.getAttribute("data-share-card");
+  const kind = btn.getAttribute("data-share-kind");
   const from = card.querySelector("[data-share-from]").value;
   const to = card.querySelector("[data-share-to]").value;
   if (from && to && from > to) { alert("The From date is after the To date."); return; }
   const inRange = (d) => qIsIso(d) && (!from || d >= from) && (!to || d <= to);
   const sub = "Period: " + (from ? dashSpareDate(from) : "beginning") + " to " + (to ? dashSpareDate(to) : "latest") + " · shared " + dashSpareDate(todayStr());
+  if (kind === "heater-pic") { await dashShareHeaterPicture(from, to, sub); return; }
   let title, sections = [], fname;
   if (kind === "heater") {
     title = "Heater changes";
@@ -13823,7 +13872,7 @@ function dashSpareCodes() {
   });
   return out;
 }
-function dashSpareSvg(stats, furnace) {
+function dashSpareSvg(stats, furnace, rangeMode) {
   const W = 600, H = 240, zw = W / 4;
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Heater position schematic" style="display:block;max-width:100%;">`;
   s += `<rect x="0" y="112" width="${W}" height="16" fill="#8A8F98" opacity="0.3"/>`;
@@ -13837,6 +13886,11 @@ function dashSpareSvg(stats, furnace) {
       const code = "Z" + L.zone + letter + n;
       const c = stats[code] ? stats[code].count : 0;
       const col = dashSpareColor(c);
+      if (rangeMode && !c) {
+        s += `<circle cx="${cx}" cy="${cy}" r="13" fill="none" stroke="#9A958A" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+        s += `<text x="${cx}" y="${letter === "T" ? cy - 18 : cy + 27}" text-anchor="middle" font-size="9" fill="currentColor" pointer-events="none">${letter}${n}</text>`;
+        return;
+      }
       s += `<g data-spare-pos="${code}" data-spare-furnace="${esc(furnace)}" style="cursor:pointer;" role="button" tabindex="0" aria-label="${code} heater history">`;
       s += `<circle cx="${cx}" cy="${cy}" r="13" fill="${col.fill}"/>`;
       s += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${col.text}" pointer-events="none">${c}</text>`;
