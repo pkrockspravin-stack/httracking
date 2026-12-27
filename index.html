@@ -13750,7 +13750,10 @@ async function dashShareHeaterPicture(from, to, sub) {
         const pos = [1, 2, 3, 4].filter((z) => String(r["zone" + z] || "").trim()).map((z) => String(r["zone" + z]).trim().toUpperCase()).join(", ");
         return dashSpareDate(r.date) + " · " + (pos || "no position") + (r.problem ? " · " + r.problem : "");
       });
-    blocks.push({ furnace: f, img, changes, positions: Object.keys(stats).length });
+    // total = heater positions changed in the period (a record that changed 2 heaters counts 2)
+    const total = recs.filter((r) => String(r.furnace || "").trim().toUpperCase() === f)
+      .reduce((a, r) => a + [1, 2, 3, 4].filter((z) => String(r["zone" + z] || "").trim()).length, 0);
+    blocks.push({ furnace: f, img, changes, total });
   }
   const m = document.createElement("canvas").getContext("2d");
   const layout = []; let y = PAD;
@@ -13759,7 +13762,9 @@ async function dashShareHeaterPicture(from, to, sub) {
   add("11px Arial, Helvetica, sans-serif", "#666", sub, 15);
   y += 8;
   blocks.forEach((b) => {
-    add("bold 13px Arial, Helvetica, sans-serif", "#2F6DB5", b.furnace + " · " + b.changes.length + " change(s) in period", 18);
+    layout.push({ font: "bold 13px Arial, Helvetica, sans-serif", color: "#2F6DB5", text: b.furnace, y, x: PAD });
+    layout.push({ font: "bold 13px Arial, Helvetica, sans-serif", color: "#1a1a1a", text: "Total: " + b.total, y, x: W - PAD, align: "right" });
+    y += 20;
     b.imgY = y; y += IH + 8;
     b.changes.forEach((c) => add("12px Arial, Helvetica, sans-serif", "#333", c, 15));
     y += 12;
@@ -13771,7 +13776,8 @@ async function dashShareHeaterPicture(from, to, sub) {
   ctx.scale(scale, scale);
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, y + PAD);
   ctx.textBaseline = "top";
-  layout.forEach((l) => { ctx.font = l.font; ctx.fillStyle = l.color; ctx.fillText(l.text, PAD, l.y); });
+  layout.forEach((l) => { ctx.font = l.font; ctx.fillStyle = l.color; ctx.textAlign = l.align || "left"; ctx.fillText(l.text, l.x != null ? l.x : PAD, l.y); });
+  ctx.textAlign = "left";
   blocks.forEach((b) => ctx.drawImage(b.img, PAD, b.imgY, IW, IH));
   const file = new File([await qToJpeg(cv)], "heater-schematic-" + todayStr() + ".jpg", { type: "image/jpeg" });
   qImgModal([cv], [file], "Heater schematic");
