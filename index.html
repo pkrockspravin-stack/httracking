@@ -1760,8 +1760,17 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       return raw ? JSON.parse(raw) : fallback;
     } catch (e) { return fallback; }
   }
+  // Keys saved on the Others / Meeting screens. Each save is sent to sync like every other section.
+  var OTHERS_SYNC_KEYS = ["ht_meeting_att_v1", "ht_meeting_notes_v1", "ht_spare_history_v1",
+    "ht_bd_log_v1", "ht_cycle_log_v1", "ht_gemba_log_v2", "ht_pm_log_v1", "ht_projects_log_v1",
+    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1"];
   function safeSet(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    try {
+      var next = JSON.stringify(val), prev = localStorage.getItem(key);
+      if (prev === next) return;                       // nothing changed: nothing to send
+      localStorage.setItem(key, next);
+      if (OTHERS_SYNC_KEYS.indexOf(key) >= 0 && typeof window.syncPushKey === "function") window.syncPushKey(key, next);
+    } catch (e) {}
   }
 
   var cycleLog = safeGet(LS_CYCLE, {});
@@ -4957,7 +4966,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v89 \u00B7 27 Dec 2026';
+const APP_VERSION = 'v90 \u00B7 27 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
@@ -5569,6 +5578,7 @@ function pushToRemote(key, valueString) {
   return _keyChain[key];
 }
 
+window.syncPushKey = pushToRemote; // bridge for the Others / Meeting screens (separate script scope)
 let _pullCache = null;      // filled by the bulk read during a sync
 let _pullPartial = false;  // true when the bulk read held only changed keys
 const SYNC_SINCE_KEY = "ht-sync-since-v2";
@@ -5593,6 +5603,12 @@ async function pullKeyFull(key, fresh) {
   return v;
 }
 // Re-sends anything that failed to upload earlier.
+// Keys written with safeSet on the Others / Meeting screens. They sync like every other section.
+function extraSyncKeys() {
+  return ["ht_meeting_att_v1", "ht_meeting_notes_v1", "ht_spare_history_v1",
+    "ht_bd_log_v1", "ht_cycle_log_v1", "ht_gemba_log_v2", "ht_pm_log_v1", "ht_projects_log_v1",
+    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1"];
+}
 async function flushDirty() {
   const d = syncDirty(); const qByKey = {};
   if (typeof QDATA_KEYS === "object") Object.keys(QDATA_KEYS).forEach((k) => { qByKey[QDATA_KEYS[k]] = k; });
@@ -5653,6 +5669,7 @@ async function _pullAllInner(showIndicator, quietFail) {
     PEOPLE_KEY, PEOPLE_MASTER_KEY, SHIFT_PARTS_KEY, PLAN_RATE_KEY, WEEKLY_KEY, AVAIL_KEY, ATT_KEY, LEAVE_KEY, LEAVE_SET_KEY, SHIFTMAP_KEY, SAFETY_KEY, OVERRIDES_KEY,
     PROD_OVR_KEY, PROD_IMPORT_KEY, MASTER_OV_KEY,
   ];
+  keys.push.apply(keys, extraSyncKeys());
   try {
     await flushDirty().catch(() => {});
     // One request for everything (needs the updated Apps Script); falls back to one-by-one.
