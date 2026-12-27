@@ -13676,6 +13676,107 @@ function dashScreen(renderFn, title) {
     draw();
   };
 }
+/* ---- Date-range share for the Spare schematic (heater changes) and HTSA schematic ---- */
+function dashShareCardHtml(kind, label) {
+  const inp = "width:100%;padding:8px;border:1px solid var(--border,#D8D2C7);border-radius:8px;background:var(--panel,#fff);color:var(--text,#222);font:inherit;";
+  return `<div class="card" data-share-card="${kind}">
+    <div class="section-label">Share ${label} by date</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <label style="flex:1;min-width:140px;font-size:12px;">From<input type="date" data-share-from style="${inp}"></label>
+      <label style="flex:1;min-width:140px;font-size:12px;">To<input type="date" data-share-to style="${inp}"></label>
+    </div>
+    <div class="muted-note" style="font-size:11px;margin:6px 0 10px;">Leave both empty to share all dates. Only the From/To dates are used.</div>
+    <button type="button" class="btn-primary" data-share-kind="${kind}" style="width:100%;">📤 Share ${label} image</button>
+  </div>`;
+}
+function dashShareWrap(ctx, text, maxW) {
+  const out = []; let line = "";
+  String(text).split(" ").forEach((w) => {
+    const t = line ? line + " " + w : w;
+    if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t;
+  });
+  if (line) out.push(line);
+  return out;
+}
+function dashShareListImage(title, subtitle, sections) {
+  const W = 420, PAD = 16, scale = 2, maxW = W - PAD * 2;
+  const m = document.createElement("canvas").getContext("2d");
+  const layout = [];
+  let y = PAD;
+  const add = (font, color, text, gap) => {
+    m.font = font;
+    dashShareWrap(m, text, maxW).forEach((ln) => { layout.push({ font, color, text: ln, y }); y += gap; });
+  };
+  add("bold 15px Arial, Helvetica, sans-serif", "#1a1a1a", title, 20);
+  if (subtitle) add("11px Arial, Helvetica, sans-serif", "#666", subtitle, 15);
+  y += 8;
+  sections.forEach((sec) => {
+    add("bold 13px Arial, Helvetica, sans-serif", "#2F6DB5", sec.head, 18);
+    if (!sec.rows.length) add("italic 12px Arial, Helvetica, sans-serif", "#666", "No records", 16);
+    sec.rows.forEach((r) => {
+      r.forEach((t, i) => add(i === 0 ? "bold 12px Arial, Helvetica, sans-serif" : "12px Arial, Helvetica, sans-serif", i === 0 ? "#1a1a1a" : "#444", t, 15));
+      y += 6;
+    });
+    y += 8;
+  });
+  const cv = document.createElement("canvas");
+  cv.width = W * scale; cv.height = (y + PAD) * scale;
+  const ctx = cv.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, y + PAD);
+  ctx.textBaseline = "top";
+  layout.forEach((l) => { ctx.font = l.font; ctx.fillStyle = l.color; ctx.fillText(l.text, PAD, l.y); });
+  return cv;
+}
+async function dashShareFromCard(btn) {
+  const card = btn.closest("[data-share-card]");
+  const kind = card.getAttribute("data-share-card");
+  const from = card.querySelector("[data-share-from]").value;
+  const to = card.querySelector("[data-share-to]").value;
+  if (from && to && from > to) { alert("The From date is after the To date."); return; }
+  const inRange = (d) => qIsIso(d) && (!from || d >= from) && (!to || d <= to);
+  const sub = "Period: " + (from ? dashSpareDate(from) : "beginning") + " to " + (to ? dashSpareDate(to) : "latest") + " · shared " + dashSpareDate(todayStr());
+  let title, sections = [], fname;
+  if (kind === "heater") {
+    title = "Heater changes";
+    const recs = dashSpareHeaterRecords().filter((r) => inRange(r.date));
+    const byF = {};
+    recs.forEach((r) => { const f = String(r.furnace || "").trim().toUpperCase() || "Unknown"; (byF[f] = byF[f] || []).push(r); });
+    Object.keys(byF).sort().forEach((f) => {
+      const rows = byF[f].sort((a, b) => String(a.date).localeCompare(String(b.date))).map((r) => {
+        const pos = [1, 2, 3, 4].filter((z) => String(r["zone" + z] || "").trim()).map((z) => "Zone " + z + ": " + String(r["zone" + z]).trim().toUpperCase()).join(", ");
+        return [dashSpareDate(r.date) + " · " + (pos || "no position"),
+          "Problem: " + (r.problem || "–") + (r.action ? " · Action: " + r.action : "") + (r.days !== "" && r.days != null ? " · Days: " + r.days : "")];
+      });
+      sections.push({ head: f + " (" + rows.length + ")", rows });
+    });
+    fname = "heater-changes";
+  } else {
+    title = "HTSA entries";
+    const recs = (Q.data.htsa || []).filter((r) => inRange(qIsIso(r.date) ? r.date : r.change));
+    const byM = {};
+    recs.forEach((r) => { (byM[r.machine] = byM[r.machine] || []).push(r); });
+    Object.keys(byM).sort().forEach((mc) => {
+      const rows = byM[mc].sort((a, b) => String(a.activity).localeCompare(String(b.activity)) || String(a.date || a.change).localeCompare(String(b.date || b.change))).map((r) => [
+        (r.activity || "") + " · Done " + (r.date ? dashSpareDate(r.date) : "–") + (r.due ? " · Due " + dashSpareDate(r.due) : ""),
+        (r.change ? "Change: " + dashSpareDate(r.change) : "") + (r.remarks ? (r.change ? " · " : "") + "Remarks: " + r.remarks : "") || "–"]);
+      sections.push({ head: mc + " (" + rows.length + ")", rows });
+    });
+    fname = "htsa-entries";
+  }
+  const count = sections.reduce((a, s) => a + s.rows.length, 0);
+  if (!count) { alert("No " + title.toLowerCase() + " in this date range."); return; }
+  const cv = dashShareListImage(title, sub, sections);
+  const file = new File([await qToJpeg(cv)], fname + "-" + todayStr() + ".jpg", { type: "image/jpeg" });
+  qImgModal([cv], [file], title);
+}
+if (!window.__dashShareBound) {
+  window.__dashShareBound = true;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-share-kind]");
+    if (b) dashShareFromCard(b);
+  });
+}
 /* ---- HT Dashboard > Spare schematic: heater positions per zone (layout as on the furnace HMI / sheet),
    coloured and counted from Spare management > Heater history (localStorage, this device) ---- */
 const SPARE_LAYOUT = [
@@ -13853,6 +13954,7 @@ function dashSpareHtml() {
       <div class="section-label">Heater spare management · schematic</div>
       <div class="muted-note" style="font-size:12px;">Positions follow the furnace layout (Zone 1–4, top row T and bottom row B). Data comes from Spare management › Heater history on this phone.</div>
     </div>
+    ${dashShareCardHtml("heater", "heater changes")}
     ${furnaces.map((f) => dashSpareFurnaceHtml(f, recs)).join("")}`;
 }
 
@@ -13963,6 +14065,7 @@ function dashHtsaSchematicHtml() {
       { label: "OK / done", value: count("ok") + count("done") },
       { label: "No date", value: count("none") + count("na") },
     ])}
+    ${dashShareCardHtml("htsa", "HTSA entries")}
     <div class="card">
       <div class="section-label">HTSA schematic · CQI-9</div>
       <div class="muted-note" style="font-size:12px;margin-bottom:8px;">Box colour = required frequency. <b>Tap a box</b> for dates, status and history.</div>
