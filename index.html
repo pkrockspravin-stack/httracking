@@ -4961,7 +4961,7 @@ const APP_VERSION = 'v32 \u00B7 02 Oct 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
-  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic'] },
+  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'HTSA schematic'] },
   { name: 'Production',          color: '#D9A441', icon: '\u{1F3ED}', items: ['2 hourly report', 'Shift report', 'Daily report', 'Production data report', 'Scrap data'] },
   { name: 'Manpower Deployment', color: '#B8732B', icon: '\u{1F465}', items: ['Shift manpower', 'Weekly manpower schedule', 'Leave management', 'Attendance sheet'] },
   { name: 'Quality',             color: '#7B4B94', icon: '\u{2705}', items: ['Quality abnormality', 'Quarantine', 'Quality complaints', 'Quality report'] },
@@ -13858,6 +13858,147 @@ function dashSpareHtml() {
 
 SCREENS['ht-dashboard/production-summary'] = dashScreen(dashProductionHtml, "Production Summary");
 SCREENS['ht-dashboard/spare-schematic'] = dashScreen(dashSpareHtml, "Spare schematic");
+/* ---- HT Dashboard > HTSA schematic (CQI-9): one box per HTSA activity, coloured by required frequency.
+   Data: the HTSA register (Q.data.htsa). Frequency = due minus done date when both are known,
+   otherwise the usual frequency for that activity (HTSA_FREQ_MONTHS). Anything else shows "Not set". ---- */
+const HTSA_FREQ_MONTHS = { "TUS": 12, "Instrument Calibration": 12, "SAT": 3, "Tank Cleaning": 1 };
+const HTSA_SCH_COL = {
+  m: { fill: "#2F6DB5", text: "#FFFFFF", label: "Monthly" },
+  q: { fill: "#9A7B00", text: "#FFFFFF", label: "Quarterly" },
+  y: { fill: "#2A7A56", text: "#FFFFFF", label: "Yearly" },
+  na: { fill: "#CFC9BD", text: "#3B372F", label: "Not set" },
+};
+function htsaSchFreq(r) {
+  if (qIsIso(r.date) && qIsIso(r.due)) {
+    const d = Math.round((new Date(r.due + "T00:00:00") - new Date(r.date + "T00:00:00")) / 86400000);
+    return d <= 45 ? "m" : d <= 200 ? "q" : "y";
+  }
+  const mo = HTSA_FREQ_MONTHS[r.activity];
+  if (!mo) return "na";
+  return mo <= 1 ? "m" : mo <= 3 ? "q" : "y";
+}
+function htsaSchGroup(machine) {
+  if (/tempering/i.test(machine)) return "Tempering furnaces";
+  if (/wash|wm|bz|wpb/i.test(machine)) return "Washing machines & tanks";
+  return "Furnaces";
+}
+function htsaSchOpen(key, host) {
+  const i = key.indexOf("|"), machine = key.slice(0, i), activity = key.slice(i + 1);
+  const all = (Q.data.htsa || []).filter((x) => x.machine === machine && x.activity === activity);
+  all.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const cur = all[0];
+  const body = cur ? (() => {
+    const st = htsaStatus(cur), fq = HTSA_SCH_COL[htsaSchFreq(cur)];
+    const stText = st.k === "over" ? "OVERDUE by " + (-st.days) + " days" : st.k === "soon" ? "Due in " + st.days + " days" : st.k === "ok" ? "OK, " + st.days + " days left" : st.label;
+    return `<table class="htsa-sch-kv" style="width:100%;border-collapse:collapse;font-size:14px;">
+      <tr><td><b>Machine</b></td><td>${esc(machine)}</td></tr>
+      <tr><td><b>HTSA type</b></td><td>${esc(activity)}</td></tr>
+      <tr><td><b>Required frequency</b></td><td><span style="display:inline-block;padding:2px 10px;border-radius:10px;background:${fq.fill};color:${fq.text};font-weight:700;">${fq.label}</span></td></tr>
+      <tr><td><b>Done date</b></td><td>${dashSpareDate(cur.date)}</td></tr>
+      <tr><td><b>Due date</b></td><td>${dashSpareDate(cur.due)}</td></tr>
+      <tr><td><b>Change date</b></td><td>${dashSpareDate(cur.change)}</td></tr>
+      <tr><td><b>Status</b></td><td style="color:${st.color};font-weight:700;">${esc(stText)}</td></tr>
+      <tr><td><b>Remarks</b></td><td>${esc(cur.remarks || "None")}</td></tr>
+    </table>
+    ${all.length > 1 ? `<div class="section-label" style="margin-top:12px;">Earlier entries</div>
+      <div style="overflow-x:auto;"><table style="min-width:420px;border-collapse:collapse;font-size:13px;">
+        <thead><tr style="text-align:left;white-space:nowrap;"><th>Done</th><th>Due</th><th>Change</th><th>Remarks</th></tr></thead>
+        <tbody>${all.slice(1).map((x) => `<tr><td style="white-space:nowrap;">${dashSpareDate(x.date)}</td><td style="white-space:nowrap;">${dashSpareDate(x.due)}</td><td style="white-space:nowrap;">${dashSpareDate(x.change)}</td><td>${esc(x.remarks || "")}</td></tr>`).join("")}</tbody>
+      </table></div>` : ""}`;
+  })() : "<div class='hint'>No entries recorded for this item yet.</div>";
+  const old = document.getElementById("htsa-sch-modal");
+  if (old) old.remove();
+  const modal = document.createElement("div");
+  modal.className = "lightbox show";
+  modal.id = "htsa-sch-modal";
+  modal.innerHTML = `<div class="modal-box" style="max-width:720px;">
+      <button class="lightbox-close" type="button" aria-label="Close">&times;</button>
+      <h2>HTSA · ${esc(activity)}</h2>
+      <div class="hint">${esc(machine)}</div>
+      ${body}
+    </div>`;
+  modal.addEventListener("click", (e) => { if (e.target === modal || e.target.classList.contains("lightbox-close")) modal.remove(); });
+  (host || document.body).appendChild(modal);
+}
+if (!window.__htsaSchBound) {
+  window.__htsaSchBound = true;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-htsa-key]");
+    if (!b) return;
+    htsaSchOpen(b.getAttribute("data-htsa-key"), b.closest(".v14") || document.body);
+  });
+}
+function dashHtsaSchematicHtml() {
+  const rows = Q.data.htsa || [];
+  const latest = htsaLatest(rows).map((r) => ({ r, s: htsaStatus(r), f: htsaSchFreq(r) }));
+  const machines = {};
+  latest.forEach((x) => { (machines[x.r.machine] = machines[x.r.machine] || []).push(x); });
+  const mOrder = (a, b) => ((HTSA_FURNACES.indexOf(a) + 1) || 99) - ((HTSA_FURNACES.indexOf(b) + 1) || 99) || a.localeCompare(b);
+  const aOrder = (a, b) => ((HTSA_ACTIVITIES.indexOf(a) + 1) || 99) - ((HTSA_ACTIVITIES.indexOf(b) + 1) || 99) || a.localeCompare(b);
+  const count = (k) => latest.filter((x) => x.s.k === k).length;
+  const groups = ["Furnaces", "Tempering furnaces", "Washing machines & tanks"];
+  const box = (x) => {
+    const c = HTSA_SCH_COL[x.f];
+    const sub = x.s.k === "over" ? "Overdue " + (-x.s.days) + "d" : x.s.k === "soon" ? "Due " + x.s.days + "d" : x.s.k === "ok" ? x.s.days + "d left" : x.s.label;
+    return `<button type="button" class="htsa-sch-box" data-htsa-key="${esc(x.r.machine + "|" + x.r.activity)}" style="background:${c.fill};color:${c.text};border:none;border-radius:10px;padding:8px 10px;min-width:118px;text-align:left;cursor:pointer;font:inherit;box-shadow:inset 0 0 0 2px ${x.s.k === "over" ? "#C0392B" : "transparent"};">
+      <div style="font-weight:700;font-size:12px;">${esc(x.r.activity)}</div>
+      <div style="font-size:11px;opacity:.95;">${esc(sub)}</div>
+    </button>`;
+  };
+  const sections = groups.map((g) => {
+    const ms = Object.keys(machines).filter((m) => htsaSchGroup(m) === g).sort(mOrder);
+    if (!ms.length) return "";
+    return `<div class="card"><div class="section-label">${g}</div>
+      ${ms.map((m) => `<div style="margin-bottom:12px;">
+        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">${esc(m)}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">${machines[m].sort((a, b) => aOrder(a.r.activity, b.r.activity)).map(box).join("")}</div>
+      </div>`).join("")}
+    </div>`;
+  }).join("");
+  const legend = Object.keys(HTSA_SCH_COL).map((k) => `<span style="display:inline-flex;align-items:center;gap:6px;margin-right:12px;"><span style="width:14px;height:14px;border-radius:4px;background:${HTSA_SCH_COL[k].fill};display:inline-block;"></span>${HTSA_SCH_COL[k].label}</span>`).join("");
+  return `
+    ${dashStatRow([
+      { label: "Overdue", value: count("over"), color: "#C0392B" },
+      { label: "Due in 30 days", value: count("soon"), color: "#9A7B00" },
+      { label: "OK / done", value: count("ok") + count("done") },
+      { label: "No date", value: count("none") + count("na") },
+    ])}
+    <div class="card">
+      <div class="section-label">HTSA schematic · CQI-9</div>
+      <div class="muted-note" style="font-size:12px;margin-bottom:8px;">Box colour = required frequency. <b>Tap a box</b> for dates, status and history.</div>
+      <div style="font-size:12px;">${legend}</div>
+      <div class="muted-note" style="font-size:11px;margin-top:6px;">Grey = frequency not set in the sheet for that activity. Frequency comes from due minus done date, or the usual frequency: TUS and Instrument Calibration yearly, SAT quarterly, Tank Cleaning monthly.</div>
+    </div>
+    ${sections}`;
+}
+
+SCREENS['ht-dashboard/htsa-schematic'] = dashScreen(dashHtsaSchematicHtml, "HTSA schematic");
+/* One-time, append-only: add the HTSA rows from the maintenance sheet that the register did not have yet.
+   Existing entries are never changed or removed; a row is skipped if the same machine, activity and done date exist. */
+const HTSA_SHEET_FIX = [
+  { machine: "TX80", activity: "SAT", date: "2026-11-13", due: "2027-02-13", change: "", remarks: "" },
+  { machine: "TC160-1", activity: "SAT", date: "2026-10-02", due: "2027-01-01", change: "", remarks: "" },
+  { machine: "TC160-2", activity: "SAT", date: "2026-10-09", due: "2027-01-08", change: "", remarks: "" },
+  { machine: "T120", activity: "SAT", date: "2026-10-17", due: "2027-01-16", change: "", remarks: "" },
+  { machine: "T120", activity: "Turbine Change", date: "2026-11-13", due: "", change: "2026-11-13", remarks: "1ST ZONE TURBINE CHANGE" },
+  { machine: "TC160-1", activity: "Belt Replacement", date: "2026-12-22", due: "", change: "2026-12-22", remarks: "Belt damage, New belt replaced" },
+  { machine: "T120", activity: "Belt Replacement", date: "2026-11-13", due: "", change: "2026-11-13", remarks: "Belt damage, New belt replaced" },
+];
+(function htsaSheetFixOnce() {
+  try {
+    if (localStorage.getItem("ht-htsa-sheet-fix-v1")) return;
+    if (!Q || !Q.data || !Array.isArray(Q.data.htsa)) return;
+    let added = 0;
+    HTSA_SHEET_FIX.forEach(function (r, i) {
+      const dup = Q.data.htsa.some((x) => x.machine === r.machine && x.activity === r.activity && x.date === r.date);
+      if (dup) return;
+      Q.data.htsa.push(Object.assign({ id: "sheet-fix-" + (i + 1) }, r));
+      added++;
+    });
+    localStorage.setItem("ht-htsa-sheet-fix-v1", "1");
+    if (added) qSave("htsa");
+  } catch (e) { /* leave the register as it is */ }
+})();
 SCREENS['ht-dashboard/ht-kpi'] = hosted('quality', 'htkpi');
 SCREENS['ht-dashboard/ht-consumption'] = dashScreen(dashConsumptionHtml, "HT Consumption");
 SCREENS['ht-dashboard/htsa'] = dashScreen(dashHtsaHtml, "HTSA");
