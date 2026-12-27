@@ -1375,6 +1375,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 
     <div class="stat-row" id="spare-stats"></div>
     <button class="primary add-btn" id="spare-add-btn" type="button">+ New history entry</button>
+    <button class="ghost add-btn" id="spare-import-btn" type="button" style="margin-top:8px;">⬆ Import heater history (Excel / CSV)</button>
+    <input type="file" id="spare-import-file" accept=".xlsx,.csv" style="display:none;" />
 
     <div class="card mform" id="spare-form">
       <h2 id="spare-form-title">New entry</h2>
@@ -3956,6 +3958,68 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     showForm("spare-form");
   }
   qs("spare-add-btn").addEventListener("click", function () { openSpareForm(null); });
+
+  // ---- import heater history from the maintenance log (.xlsx / .csv) ----
+  function heaterDateIso(v) {
+    if (typeof v === "number" && isFinite(v)) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+    var t = String(v == null ? "" : v).trim(), m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[0];
+    m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+    if (m) return m[3] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[1]).slice(-2);
+    return "";
+  }
+  function heaterKey(d, f, z1, z2, z3, z4, p, a) {
+    return [d, f, z1, z2, z3, z4, p, a].map(function (x) { return String(x || "").trim().toLowerCase(); }).join("|");
+  }
+  async function importHeaterFile(file) {
+    var ext = (file.name.split(".").pop() || "").toLowerCase();
+    var sheets = ext === "csv" ? [{ rows: parseCSV(await file.text()) }] : await readXlsx(await file.arrayBuffer(), true);
+    var rows = null, hi = -1, col = null;
+    sheets.some(function (sh) {
+      var rs = sh.rows || [];
+      var h = rs.findIndex(function (r) {
+        var cells = (r || []).map(function (c) { return String(c == null ? "" : c).trim(); });
+        return cells.some(function (c) { return /^furnace$/i.test(c); }) && cells.some(function (c) { return /^date$/i.test(c); });
+      });
+      if (h < 0) return false;
+      var head = rs[h].map(function (c) { return String(c == null ? "" : c).trim().toLowerCase(); });
+      var idx = function (re) { return head.findIndex(function (x) { return re.test(x); }); };
+      col = { date: idx(/^date/), furnace: idx(/^furnace/), z1: idx(/zone\s*1/), z2: idx(/zone\s*2/), z3: idx(/zone\s*3/), z4: idx(/zone\s*4/), problem: idx(/^problem/), action: idx(/^action/), days: idx(/^days/) };
+      rows = rs; hi = h; return true;
+    });
+    if (!rows) throw new Error("Could not find the Date and Furnace columns in this file.");
+    if (col.problem < 0) throw new Error("This file needs a Problem column.");
+    var existing = spareData.heater, have = {};
+    existing.forEach(function (x) { have[heaterKey(x.date, x.furnace, x.zone1, x.zone2, x.zone3, x.zone4, x.problem, x.action)] = true; });
+    var cell = function (r, i) { return i >= 0 && r[i] != null ? r[i] : ""; };
+    var fresh = [], skipped = 0, bad = 0;
+    rows.slice(hi + 1).forEach(function (r) {
+      if (!r || !r.some(function (c) { return c !== null && c !== undefined && String(c).trim() !== ""; })) return;
+      var date = heaterDateIso(cell(r, col.date)), furnace = String(cell(r, col.furnace)).trim().toUpperCase();
+      var z = [col.z1, col.z2, col.z3, col.z4].map(function (i) { return String(cell(r, i)).trim().toUpperCase(); });
+      var dv = Number(cell(r, col.days)), days = String(cell(r, col.days)).trim() === "" || !isFinite(dv) ? "" : dv;
+      if (!date || !furnace || !(z[0] || z[1] || z[2] || z[3])) { bad++; return; }
+      var rec = { date: date, furnace: furnace, zone1: z[0], zone2: z[1], zone3: z[2], zone4: z[3],
+        problem: String(cell(r, col.problem)).trim(), action: String(cell(r, col.action)).trim(), days: days, position: "" };
+      var k = heaterKey(rec.date, rec.furnace, rec.zone1, rec.zone2, rec.zone3, rec.zone4, rec.problem, rec.action);
+      if (have[k]) { skipped++; return; }
+      have[k] = true; fresh.push(rec);
+    });
+    if (!fresh.length) { alert("No new heater records in this file." + (skipped ? " " + skipped + " row(s) are already in the list." : "")); return; }
+    if (!confirm("Import " + fresh.length + " new heater record(s)?\n" + skipped + " already in the list (skipped)" + (bad ? "\n" + bad + " row(s) without date, furnace or zone skipped" : ""))) return;
+    var n = 0; existing.forEach(function (x) { if (x.n > n) n = x.n; });
+    fresh.forEach(function (rec) { rec.id = uid(); rec.n = ++n; existing.push(rec); });
+    saveSpareData();
+    renderSpare();
+    toast(fresh.length + " heater records imported");
+  }
+  qs("spare-import-btn").addEventListener("click", function () { qs("spare-import-file").click(); });
+  qs("spare-import-file").addEventListener("change", async function () {
+    var file = this.files[0];
+    this.value = "";
+    if (!file) return;
+    try { await importHeaterFile(file); } catch (e) { alert(e && e.message ? e.message : "Could not read this file."); }
+  });
   qs("spare-cancel-btn").addEventListener("click", function () { spareEditId = null; hideForm("spare-form"); });
 
   qs("spare-save-btn").addEventListener("click", function () {
@@ -3996,6 +4060,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 
   function renderSpare() {
     renderSpareTypeButtons();
+    qs("spare-import-btn").style.display = spareUsesZones() ? "" : "none";
     var typeLabel = SPARE_TYPES.filter(function (t) { return t[0] === spareType; })[0][1];
     qs("spare-list-title").innerHTML = typeLabel + ' history <span class="sub" id="spare-count"></span>';
     var list = spareList();
