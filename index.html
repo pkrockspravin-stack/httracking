@@ -4896,7 +4896,7 @@ const APP_VERSION = 'v32 \u00B7 02 Oct 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
-  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality'] },
+  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic'] },
   { name: 'Production',          color: '#D9A441', icon: '\u{1F3ED}', items: ['2 hourly report', 'Shift report', 'Daily report', 'Production data report', 'Scrap data'] },
   { name: 'Manpower Deployment', color: '#B8732B', icon: '\u{1F465}', items: ['Shift manpower', 'Weekly manpower schedule', 'Leave management', 'Attendance sheet'] },
   { name: 'Quality',             color: '#7B4B94', icon: '\u{2705}', items: ['Quality abnormality', 'Quarantine', 'Quality complaints', 'Quality report'] },
@@ -13611,7 +13611,136 @@ function dashScreen(renderFn, title) {
     draw();
   };
 }
+/* ---- HT Dashboard > Spare schematic: heater positions per zone (layout as on the furnace HMI / sheet),
+   coloured and counted from Spare management > Heater history (localStorage, this device) ---- */
+const SPARE_LAYOUT = [
+  { zone: 1, top: [1, 2, 3, 4], bot: [1, 2, 3] },
+  { zone: 2, top: [1, 2, 3], bot: [1, 2] },
+  { zone: 3, top: [1, 2], bot: [1] },
+  { zone: 4, top: [1, 2, 3], bot: [1] },
+];
+function dashSpareHeaterRecords() {
+  try {
+    const d = JSON.parse(localStorage.getItem("ht_spare_history_v1") || "null");
+    return d && Array.isArray(d.heater) ? d.heater : [];
+  } catch (e) { return []; }
+}
+function dashSpareStats(furnace, recs) {
+  const st = {};
+  recs.forEach((r) => {
+    if (String(r.furnace || "").trim().toUpperCase() !== furnace) return;
+    [r.zone1, r.zone2, r.zone3, r.zone4].forEach((v) => {
+      const k = String(v || "").trim().toUpperCase();
+      if (!k) return;
+      const s = st[k] || (st[k] = { count: 0, last: null });
+      s.count++;
+      if (!s.last || String(r.date || "") > String(s.last.date || "")) s.last = r;
+    });
+  });
+  return st;
+}
+function dashSpareColor(count) {
+  if (!count) return { fill: "#E6E2DA", text: "#5A5246" };
+  if (count === 1) return { fill: "#2A7A56", text: "#FFFFFF" };
+  if (count === 2) return { fill: "#9A7B00", text: "#FFFFFF" };
+  return { fill: "#C0392B", text: "#FFFFFF" };
+}
+function dashSpareDate(iso) {
+  if (!qIsIso(iso)) return "–";
+  return iso.slice(8, 10) + "-" + QMON[+iso.slice(5, 7) - 1] + "-" + iso.slice(2, 4);
+}
+function dashSpareCodes() {
+  const out = [];
+  SPARE_LAYOUT.forEach((L) => {
+    L.top.forEach((n) => out.push({ code: "Z" + L.zone + "T" + n, zone: L.zone, letter: "T", n }));
+    L.bot.forEach((n) => out.push({ code: "Z" + L.zone + "B" + n, zone: L.zone, letter: "B", n }));
+  });
+  return out;
+}
+function dashSpareSvg(stats) {
+  const W = 600, H = 240, zw = W / 4;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Heater position schematic" style="display:block;max-width:100%;">`;
+  s += `<rect x="0" y="112" width="${W}" height="16" fill="#8A8F98" opacity="0.3"/>`;
+  s += `<text x="${W / 2}" y="124" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">Mesh belt  →</text>`;
+  SPARE_LAYOUT.forEach((L) => {
+    const x0 = (L.zone - 1) * zw;
+    s += `<rect x="${x0 + 3}" y="4" width="${zw - 6}" height="${H - 8}" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.35"/>`;
+    s += `<text x="${x0 + zw / 2}" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Zone ${L.zone}</text>`;
+    const draw = (letter, arr, cy) => arr.forEach((n, i) => {
+      const cx = x0 + zw * (i + 1) / (arr.length + 1);
+      const code = "Z" + L.zone + letter + n;
+      const c = stats[code] ? stats[code].count : 0;
+      const col = dashSpareColor(c);
+      s += `<circle cx="${cx}" cy="${cy}" r="13" fill="${col.fill}"/>`;
+      s += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${col.text}">${c}</text>`;
+      s += `<text x="${cx}" y="${letter === "T" ? cy - 18 : cy + 27}" text-anchor="middle" font-size="9" fill="currentColor">${letter}${n}</text>`;
+    });
+    draw("T", L.top, 72);
+    draw("B", L.bot, 168);
+  });
+  s += `</svg>`;
+  return s;
+}
+function dashSpareFurnaceHtml(furnace, recs) {
+  const stats = dashSpareStats(furnace, recs);
+  const codes = dashSpareCodes();
+  const changed = codes.filter((c) => stats[c.code]).length;
+  const repeated = codes.filter((c) => stats[c.code] && stats[c.code].count >= 2).length;
+  const total = codes.reduce((a, c) => a + (stats[c.code] ? stats[c.code].count : 0), 0);
+  const rows = codes.map((c) => {
+    const st = stats[c.code];
+    const last = st && st.last;
+    return `<tr>
+      <td><b>${c.code}</b></td>
+      <td style="text-align:center;">${st ? st.count : 0}</td>
+      <td>${last ? dashSpareDate(last.date) : "–"}</td>
+      <td style="text-align:center;">${last && last.days !== "" && last.days !== undefined ? esc(last.days) : "–"}</td>
+      <td>${last ? esc(last.problem || "") : "<span class='muted-note'>No change recorded</span>"}</td>
+    </tr>`;
+  }).join("");
+  const extra = Object.keys(stats).filter((k) => !codes.some((c) => c.code === k));
+  return `
+    ${dashStatRow([
+      { label: "Positions changed", value: changed + " / " + codes.length, color: "var(--accent,#C2562E)" },
+      { label: "Changed 2+ times", value: repeated, color: "#C0392B" },
+      { label: "Total heater changes", value: total },
+    ])}
+    <div class="card">
+      <div class="section-label">${esc(furnace)} · heater positions</div>
+      ${dashSpareSvg(stats)}
+      <div class="muted-note" style="margin-top:8px;font-size:12px;">
+        Number in each circle = heater changes recorded for that position.
+        <span style="color:#5A5246;">■ 0</span> &nbsp; <span style="color:#2A7A56;">■ 1</span> &nbsp; <span style="color:#9A7B00;">■ 2</span> &nbsp; <span style="color:#C0392B;">■ 3+</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="section-label">Position history · ${esc(furnace)}</div>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="text-align:left;"><th>Position</th><th style="text-align:center;">Changes</th><th>Last change</th><th style="text-align:center;">Days in service</th><th>Last problem</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${extra.length ? `<div class="muted-note" style="margin-top:8px;">Not on this schematic (check spelling in Spare management): ${extra.map((k) => esc(k)).join(", ")}</div>` : ""}
+    </div>`;
+}
+function dashSpareHtml() {
+  const recs = dashSpareHeaterRecords();
+  const furnaces = ["TC160-1", "TC160-2"];
+  recs.forEach((r) => {
+    const f = String(r.furnace || "").trim().toUpperCase();
+    if (f && furnaces.indexOf(f) < 0) furnaces.push(f);
+  });
+  return `
+    <div class="card">
+      <div class="section-label">Heater spare management · schematic</div>
+      <div class="muted-note" style="font-size:12px;">Positions follow the furnace layout (Zone 1–4, top row T and bottom row B). Data comes from Spare management › Heater history on this phone.</div>
+    </div>
+    ${furnaces.map((f) => dashSpareFurnaceHtml(f, recs)).join("")}`;
+}
+
 SCREENS['ht-dashboard/production-summary'] = dashScreen(dashProductionHtml, "Production Summary");
+SCREENS['ht-dashboard/spare-schematic'] = dashScreen(dashSpareHtml, "Spare schematic");
 SCREENS['ht-dashboard/ht-kpi'] = hosted('quality', 'htkpi');
 SCREENS['ht-dashboard/ht-consumption'] = dashScreen(dashConsumptionHtml, "HT Consumption");
 SCREENS['ht-dashboard/htsa'] = dashScreen(dashHtsaHtml, "HTSA");
