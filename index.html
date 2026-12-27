@@ -13657,7 +13657,7 @@ function dashSpareCodes() {
   });
   return out;
 }
-function dashSpareSvg(stats) {
+function dashSpareSvg(stats, furnace) {
   const W = 600, H = 240, zw = W / 4;
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Heater position schematic" style="display:block;max-width:100%;">`;
   s += `<rect x="0" y="112" width="${W}" height="16" fill="#8A8F98" opacity="0.3"/>`;
@@ -13671,9 +13671,11 @@ function dashSpareSvg(stats) {
       const code = "Z" + L.zone + letter + n;
       const c = stats[code] ? stats[code].count : 0;
       const col = dashSpareColor(c);
+      s += `<g data-spare-pos="${code}" data-spare-furnace="${esc(furnace)}" style="cursor:pointer;" role="button" tabindex="0" aria-label="${code} heater history">`;
       s += `<circle cx="${cx}" cy="${cy}" r="13" fill="${col.fill}"/>`;
-      s += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${col.text}">${c}</text>`;
-      s += `<text x="${cx}" y="${letter === "T" ? cy - 18 : cy + 27}" text-anchor="middle" font-size="9" fill="currentColor">${letter}${n}</text>`;
+      s += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${col.text}" pointer-events="none">${c}</text>`;
+      s += `<text x="${cx}" y="${letter === "T" ? cy - 18 : cy + 27}" text-anchor="middle" font-size="9" fill="currentColor" pointer-events="none">${letter}${n}</text>`;
+      s += `</g>`;
     });
     draw("T", L.top, 72);
     draw("B", L.bot, 168);
@@ -13707,9 +13709,9 @@ function dashSpareFurnaceHtml(furnace, recs) {
     ])}
     <div class="card">
       <div class="section-label">${esc(furnace)} · heater positions</div>
-      ${dashSpareSvg(stats)}
+      ${dashSpareSvg(stats, furnace)}
       <div class="muted-note" style="margin-top:8px;font-size:12px;">
-        Number in each circle = heater changes recorded for that position.
+        Number in each circle = heater changes recorded for that position. <b>Tap a circle</b> to see its heater history.
         <span style="color:#5A5246;">■ 0</span> &nbsp; <span style="color:#2A7A56;">■ 1</span> &nbsp; <span style="color:#9A7B00;">■ 2</span> &nbsp; <span style="color:#C0392B;">■ 3+</span>
       </div>
     </div>
@@ -13723,6 +13725,56 @@ function dashSpareFurnaceHtml(furnace, recs) {
       </div>
       ${extra.length ? `<div class="muted-note" style="margin-top:8px;">Not on this schematic (check spelling in Spare management): ${extra.map((k) => esc(k)).join(", ")}</div>` : ""}
     </div>`;
+}
+function dashSpareOpenHistory(furnace, code, host) {
+  const recs = dashSpareHeaterRecords().filter((r) => String(r.furnace || "").trim().toUpperCase() === furnace);
+  const hits = [];
+  recs.forEach((r) => {
+    [1, 2, 3, 4].forEach((z) => {
+      if (String(r["zone" + z] || "").trim().toUpperCase() === code) hits.push({ r, z });
+    });
+  });
+  hits.sort((a, b) => String(b.r.date || "").localeCompare(String(a.r.date || "")));
+  const rows = hits.map((h) => `<tr>
+      <td style="white-space:nowrap;">${dashSpareDate(h.r.date)}</td>
+      <td style="white-space:nowrap;">${esc(furnace)}</td>
+      <td style="white-space:nowrap;">Zone ${h.z}</td>
+      <td><b>${code}</b></td>
+      <td style="color:#C0392B;">${esc(h.r.problem || "")}</td>
+      <td>${esc(h.r.action || "")}</td>
+      <td style="text-align:center;font-weight:700;">${h.r.days !== "" && h.r.days !== undefined && h.r.days !== null ? esc(h.r.days) : "–"}</td>
+    </tr>`).join("");
+  const old = document.getElementById("spare-hist-modal");
+  if (old) old.remove();
+  const modal = document.createElement("div");
+  modal.className = "lightbox show";
+  modal.id = "spare-hist-modal";
+  modal.innerHTML = `
+    <div class="modal-box" style="max-width:720px;">
+      <button class="lightbox-close" type="button" aria-label="Close">&times;</button>
+      <h2>Heater history · ${esc(furnace)} · ${code}</h2>
+      <div class="hint">${hits.length ? hits.length + " change" + (hits.length > 1 ? "s" : "") + " recorded (latest first)" : "No change recorded for this position yet."}</div>
+      ${hits.length ? `<div style="overflow-x:auto;"><table style="min-width:620px;border-collapse:collapse;font-size:13px;">
+        <thead><tr style="text-align:left;white-space:nowrap;"><th>Date</th><th>Furnace</th><th>Zone</th><th>Heater</th><th>Problem</th><th>Action</th><th style="text-align:center;">Days</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : ""}
+    </div>`;
+  const close = () => modal.remove();
+  modal.addEventListener("click", (e) => { if (e.target === modal || e.target.classList.contains("lightbox-close")) close(); });
+  (host || document.body).appendChild(modal);
+}
+if (!window.__spareTapBound) {
+  window.__spareTapBound = true;
+  document.addEventListener("click", (e) => {
+    const g = e.target.closest && e.target.closest("[data-spare-pos]");
+    if (!g) return;
+    const host = g.closest(".v14") || document.body;
+    dashSpareOpenHistory(g.getAttribute("data-spare-furnace"), g.getAttribute("data-spare-pos"), host);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const g = e.target.closest && e.target.closest("[data-spare-pos]");
+    if (g) g.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
 }
 function dashSpareHtml() {
   const recs = dashSpareHeaterRecords();
