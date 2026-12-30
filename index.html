@@ -5009,11 +5009,11 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v91 \u00B7 30 Dec 2026';
+const APP_VERSION = 'v93 \u00B7 30 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
-  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'HTSA schematic'] },
+  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'Turbine & oxy schematic', 'Thermocouple schematic', 'HTSA schematic'] },
   { name: 'Production',          color: '#D9A441', icon: '\u{1F3ED}', items: ['2 hourly report', 'Shift report', 'Daily report', 'Production data report', 'Scrap data'] },
   { name: 'Manpower Deployment', color: '#B8732B', icon: '\u{1F465}', items: ['Shift manpower', 'Weekly manpower schedule', 'Leave management', 'Attendance sheet'] },
   { name: 'Quality',             color: '#7B4B94', icon: '\u{2705}', items: ['Quality abnormality', 'Quarantine', 'Quality complaints', 'Quality report'] },
@@ -14075,11 +14075,260 @@ function dashSpareHtml() {
       <div class="muted-note" style="font-size:12px;">Positions follow the furnace layout (Zone 1–4, top row T and bottom row B). Data comes from Spare management › Heater history on this phone.</div>
     </div>
     ${dashShareCardHtml("heater", "heater changes")}
-    ${furnaces.map((f) => dashSpareFurnaceHtml(f, recs)).join("")}`;
+    ${furnaces.map((f) => dashSpareFurnaceHtml(f, recs)).join("")}
+    ${dashRadiantHtml()}`;
 }
 
 SCREENS['ht-dashboard/production-summary'] = dashScreen(dashProductionHtml, "Production Summary");
 SCREENS['ht-dashboard/spare-schematic'] = dashScreen(dashSpareHtml, "Spare schematic");
+/* ---- HT Dashboard spare schematics (v93): Turbine & oxy, Thermocouple (one diagram per furnace),
+   Radiant tube (under Spare schematic). Counts come from Spare management on this phone.
+   Position text is matched ignoring spaces, hyphens and capitals: "O2 1", "o2-1" and "O21" all match. ---- */
+const SP_TYPE_TITLE = { turbine: "Turbine", "oxy-probe": "Oxyprobe", belt: "Belt", thermocouple: "Thermocouple", "radiant-tube": "Radiant tube" };
+function spNorm(raw) { return String(raw || "").toUpperCase().replace(/[\s_\-]+/g, ""); }
+function spRecords(type) {
+  try {
+    const d = JSON.parse(localStorage.getItem("ht_spare_history_v1") || "null");
+    return d && Array.isArray(d[type]) ? d[type] : [];
+  } catch (e) { return []; }
+}
+function spStats(furnace, type) {
+  const st = {};
+  spRecords(type).forEach((r) => {
+    if (String(r.furnace || "").trim().toUpperCase() !== furnace) return;
+    const k = type === "belt" ? "BELT" : spNorm(r.position);
+    if (!k) return;
+    const s = st[k] || (st[k] = { count: 0, last: null });
+    s.count++;
+    if (!s.last || String(r.date || "") > String(s.last.date || "")) s.last = r;
+  });
+  return st;
+}
+function spCircle(code, key, furnace, type, label, cx, cy, count, labelY) {
+  const col = dashSpareColor(count);
+  return `<g data-to-pos="${esc(key)}" data-to-label="${esc(label)}" data-to-furnace="${esc(furnace)}" data-to-type="${type}" style="cursor:pointer;" role="button" tabindex="0" aria-label="${esc(furnace)} ${esc(label)} history">
+      <circle cx="${cx}" cy="${cy}" r="13" fill="${col.fill}"/>
+      <text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${col.text}" pointer-events="none">${count}</text>
+      <text x="${cx}" y="${labelY}" text-anchor="middle" font-size="9" fill="currentColor" pointer-events="none">${esc(code)}</text>
+    </g>`;
+}
+/* grid diagram: F.zones = [{top:[codes], mid:[codes], bot:[codes], label?}] */
+function spGridSvg(F, stats, type) {
+  const Z = F.zones.length, W = 600, H = 240, zw = W / Z;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(F.name)} ${SP_TYPE_TITLE[type] || ""} schematic" style="display:block;max-width:100%;">`;
+  F.zones.forEach((Zn, zi) => {
+    const x0 = zi * zw;
+    s += `<rect x="${x0 + 3}" y="4" width="${zw - 6}" height="190" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.35"/>`;
+    s += `<text x="${x0 + zw / 2}" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">${esc(Zn.label || "Zone " + (zi + 1))}</text>`;
+    const rows = [["top", 72, -18], ["mid", 118, 27], ["bot", 160, 26]];
+    rows.forEach(([rk, cy, ly]) => {
+      const arr = Zn[rk] || [];
+      arr.forEach((code, i) => {
+        const cx = x0 + zw * (i + 1) / (arr.length + 1);
+        const key = spNorm(code);
+        const c = stats[key] ? stats[key].count : 0;
+        s += spCircle(code, key, F.name, type, code, cx, cy, c, cy + ly);
+      });
+    });
+  });
+  s += `<rect x="0" y="196" width="${W}" height="14" fill="#B7791F" opacity="0.5"/>`;
+  s += `<text x="${W / 2}" y="228" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">Mesh belt: Charge → Discharge</text>`;
+  s += `</svg>`;
+  return s;
+}
+function spCodesOf(F) {
+  const out = [];
+  F.zones.forEach((Zn) => ["top", "mid", "bot"].forEach((rk) => (Zn[rk] || []).forEach((c) => out.push(c))));
+  return out;
+}
+function spCardHtml(F, type, stats, title, note) {
+  const codes = spCodesOf(F);
+  const changed = codes.filter((c) => stats[spNorm(c)]).length;
+  const total = codes.reduce((a, c) => a + (stats[spNorm(c)] ? stats[spNorm(c)].count : 0), 0);
+  const unknown = Object.keys(stats).filter((k) => !codes.some((c) => spNorm(c) === k) && k !== "BELT");
+  return `
+    <div class="card">
+      <div class="section-label">${esc(F.name)} · ${title}</div>
+      ${dashStatRow([
+        { label: "Positions changed", value: changed + " / " + codes.length, color: "var(--accent,#C2562E)" },
+        { label: "Total changes", value: total },
+      ])}
+      ${spGridSvg(F, stats, type)}
+      <div class="muted-note" style="margin-top:8px;font-size:12px;">${note}
+        <span style="color:#5A5246;">■ 0</span> &nbsp; <span style="color:#2A7A56;">■ 1</span> &nbsp; <span style="color:#9A7B00;">■ 2</span> &nbsp; <span style="color:#C0392B;">■ 3+</span>
+      </div>
+      ${unknown.length ? `<div class="muted-note" style="margin-top:6px;font-size:12px;">Not on this diagram (check the position spelling in Spare management): ${unknown.map((k) => esc(k)).join(", ")}</div>` : ""}
+    </div>`;
+}
+function toHistoryModal(furnace, key, type, label, host) {
+  const hits = spRecords(type).filter((r) => {
+    if (String(r.furnace || "").trim().toUpperCase() !== furnace) return false;
+    return (type === "belt" ? "BELT" : spNorm(r.position)) === key;
+  }).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const rows = hits.map((r) => `<tr>
+      <td style="white-space:nowrap;">${dashSpareDate(r.date)}</td>
+      <td style="white-space:nowrap;">${esc(furnace)}</td>
+      <td><b>${esc(label)}</b></td>
+      <td style="color:#C0392B;">${esc(r.problem || "")}</td>
+      <td>${esc(r.action || "")}</td>
+      <td style="text-align:center;font-weight:700;">${r.days !== "" && r.days !== undefined && r.days !== null ? esc(r.days) : "–"}</td>
+    </tr>`).join("");
+  const old = document.getElementById("spare-hist-modal");
+  if (old) old.remove();
+  const modal = document.createElement("div");
+  modal.className = "lightbox show";
+  modal.id = "spare-hist-modal";
+  modal.innerHTML = `
+    <div class="modal-box" style="max-width:720px;">
+      <button class="lightbox-close" type="button" aria-label="Close">&times;</button>
+      <h2>${esc(SP_TYPE_TITLE[type] || "Spare")} history · ${esc(furnace)} · ${esc(label)}</h2>
+      <div class="hint">${hits.length ? hits.length + " change" + (hits.length > 1 ? "s" : "") + " recorded (latest first)" : "No change recorded for this position yet."}</div>
+      ${hits.length ? `<div style="overflow-x:auto;"><table style="min-width:520px;border-collapse:collapse;font-size:13px;">
+        <thead><tr style="text-align:left;white-space:nowrap;"><th>Date</th><th>Furnace</th><th>Position</th><th>Problem</th><th>Action</th><th style="text-align:center;">Days</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : ""}
+    </div>`;
+  const close = () => modal.remove();
+  modal.addEventListener("click", (e) => { if (e.target === modal || e.target.classList.contains("lightbox-close")) close(); });
+  (host || document.body).appendChild(modal);
+}
+if (!window.__toTapBound) {
+  window.__toTapBound = true;
+  document.addEventListener("click", (e) => {
+    const g = e.target.closest && e.target.closest("[data-to-type]");
+    if (!g) return;
+    const host = g.closest(".v14") || document.body;
+    toHistoryModal(g.getAttribute("data-to-furnace"), g.getAttribute("data-to-pos"), g.getAttribute("data-to-type"), g.getAttribute("data-to-label"), host);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const g = e.target.closest && e.target.closest("[data-to-type]");
+    if (g) g.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+/* ---- Turbine & oxy: one diagram per furnace, turbines (T) and oxyprobes (O2) in order, plus belt changes ---- */
+const TO_FURNACES = [
+  { name: "TC160-1", t: 4, o: 4 },
+  { name: "TC160-2", t: 4, o: 4 },
+  { name: "T120", t: 4, o: 4 },
+  { name: "TX80", t: 3, o: 3 },
+];
+function toSvg(F, stats) {
+  const items = [];
+  for (let i = 1; i <= Math.max(F.t, F.o); i++) {
+    if (i <= F.t) items.push({ code: "T" + i, kind: "T" });
+    if (i <= F.o) items.push({ code: "O2-" + i, kind: "O" });
+  }
+  const W = 600, H = 250, n = items.length;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(F.name)} turbine and oxyprobe schematic" style="display:block;max-width:100%;">`;
+  s += `<rect x="20" y="150" width="${W - 40}" height="14" rx="6" fill="#B7791F" opacity="0.55"/>`;
+  s += `<text x="${W / 2}" y="180" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.75">Mesh belt:  Charge  →  Discharge</text>`;
+  s += `<rect x="12" y="50" width="${W - 24}" height="90" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.35"/>`;
+  items.forEach((it, i) => {
+    const cx = W * (i + 1) / (n + 1);
+    const key = spNorm(it.code);
+    const c = stats[key] ? stats[key].count : 0;
+    const shaft = it.kind === "T" ? "#3B8BD9" : "#B5533A";
+    s += `<line x1="${cx}" y1="50" x2="${cx}" y2="135" stroke="${shaft}" stroke-width="${it.kind === "T" ? 4 : 6}"/>`;
+    s += spCircle(it.code, key, F.name, it.kind === "T" ? "turbine" : "oxy-probe", it.code, cx, 30, c, 10);
+  });
+  const bc = stats["BELT"] ? stats["BELT"].count : 0;
+  const bcol = dashSpareColor(bc);
+  s += `<g data-to-pos="BELT" data-to-label="Belt" data-to-furnace="${esc(F.name)}" data-to-type="belt" style="cursor:pointer;" role="button" tabindex="0" aria-label="${esc(F.name)} belt history">`;
+  s += `<rect x="${W / 2 - 60}" y="196" width="120" height="30" rx="8" fill="${bcol.fill}"/>`;
+  s += `<text x="${W / 2}" y="215" text-anchor="middle" font-size="12" font-weight="700" fill="${bcol.text}" pointer-events="none">Belt changes: ${bc}</text>`;
+  s += `</g></svg>`;
+  return s;
+}
+function dashTurbineOxyHtml() {
+  const tot = (st) => Object.keys(st).reduce((a, k) => a + st[k].count, 0);
+  const cards = TO_FURNACES.map((F) => {
+    const tS = spStats(F.name, "turbine");
+    const oS = spStats(F.name, "oxy-probe");
+    const bS = spStats(F.name, "belt");
+    const all = Object.assign({}, tS, oS, bS.BELT ? { BELT: bS.BELT } : {});
+    return `
+    <div class="card">
+      <div class="section-label">${esc(F.name)} · turbines, oxyprobes and belt</div>
+      ${dashStatRow([
+        { label: "Turbine changes", value: tot(tS), color: "#3B8BD9" },
+        { label: "Oxyprobe changes", value: tot(oS), color: "#B5533A" },
+        { label: "Belt changes", value: bS.BELT ? bS.BELT.count : 0 },
+      ])}
+      ${toSvg(F, all)}
+      <div class="muted-note" style="margin-top:8px;font-size:12px;">
+        T = turbine, O2 = oxyprobe. Number in each circle = changes recorded. <b>Tap a circle</b> or the belt box to see its history.
+        <span style="color:#5A5246;">■ 0</span> &nbsp; <span style="color:#2A7A56;">■ 1</span> &nbsp; <span style="color:#9A7B00;">■ 2</span> &nbsp; <span style="color:#C0392B;">■ 3+</span>
+      </div>
+    </div>`;
+  }).join("");
+  return `
+    <div class="card">
+      <div class="section-label">Turbine, oxyprobe and belt schematic</div>
+      <div class="muted-note" style="font-size:12px;">Data comes from Spare management › Turbine, Oxy probe and Belt on this phone.</div>
+    </div>
+    ${cards}`;
+}
+SCREENS['ht-dashboard/turbine-oxy-schematic'] = dashScreen(dashTurbineOxyHtml, "Turbine & oxy schematic");
+
+/* ---- Thermocouple: a separate diagram for each furnace, drawn from the furnace sketches ---- */
+const TC_OIL = "OIL BATH";
+const THERMO_FURNACES = {
+  "TX80": { zones: [
+    { top: ["ETOP", "M1 TOP"], bot: ["EBOT", "M1 BOT"] },
+    { top: ["M2 TOP"], bot: ["M2 BOT"] },
+    { top: ["M3 TOP"], bot: ["M3 BOT"] },
+    { label: "Quench", top: ["OUTLET"], mid: [TC_OIL] },
+  ] },
+  "TC160-1": { zones: [
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TR"], mid: [TC_OIL] },
+  ] },
+  "TC160-2": { zones: [
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TF", "TR"], bot: ["BF", "BR"] },
+    { top: ["TR"], mid: [TC_OIL] },
+  ] },
+  "T120": { zones: [
+    { top: ["ET", "TF"], bot: ["EB", "BF"] },
+    { top: ["TR"], bot: ["BF"] },
+    { top: ["TR"], bot: ["BF"] },
+    { top: ["TR", "ENDPLATE"], mid: [TC_OIL] },
+  ] },
+};
+function dashThermoHtml() {
+  const cards = Object.keys(THERMO_FURNACES).map((name) => {
+    const F = Object.assign({ name }, THERMO_FURNACES[name]);
+    return spCardHtml(F, "thermocouple", spStats(name, "thermocouple"), "thermocouples",
+      "Number in each circle = changes recorded for that thermocouple position. <b>Tap a circle</b> to see its history.");
+  }).join("");
+  return `
+    <div class="card">
+      <div class="section-label">Thermocouple schematic</div>
+      <div class="muted-note" style="font-size:12px;">Data comes from Spare management › Thermocouple on this phone. Enter the position as shown on the diagram, e.g. TF, TR, BF, BR, ETOP, M1 TOP, OIL BATH.</div>
+    </div>
+    ${cards}`;
+}
+SCREENS['ht-dashboard/thermocouple-schematic'] = dashScreen(dashThermoHtml, "Thermocouple schematic");
+
+/* ---- Radiant tube (Spare schematic, below heater data): two diagrams, same layout and colours as heater ---- */
+const RADIANT_FURNACES = ["TC160-1", "TC160-2"];
+function dashRadiantHtml() {
+  const zones = SPARE_LAYOUT.map((L) => ({
+    top: L.top.map((n) => "Z" + L.zone + "T" + n),
+    bot: L.bot.map((n) => "Z" + L.zone + "B" + n),
+  }));
+  return `
+    <div class="card">
+      <div class="section-label">Radiant tube spare management · schematic</div>
+      <div class="muted-note" style="font-size:12px;">Enter a radiant tube position in Spare management as Z1T1, Z2B3 and so on (same codes as the heater schematic). Data comes from Spare management › Radiant tube on this phone.</div>
+    </div>
+    ${RADIANT_FURNACES.map((name) => spCardHtml({ name, zones }, "radiant-tube", spStats(name, "radiant-tube"), "radiant tubes",
+      "Number in each circle = changes recorded for that tube. <b>Tap a circle</b> to see its history.")).join("")}`;
+}
 /* ---- HT Dashboard > HTSA schematic (CQI-9): one box per HTSA activity, coloured by required frequency.
    Data: the HTSA register (Q.data.htsa). Frequency = due minus done date when both are known,
    otherwise the usual frequency for that activity (HTSA_FREQ_MONTHS). Anything else shows "Not set". ---- */
