@@ -1391,6 +1391,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       </div>
       <div class="field" id="spare-position-wrap">
         <label for="spare-position">Position / location</label>
+        <select id="spare-position-zone" style="display:none;"></select>
         <input id="spare-position" placeholder="e.g. Belt roller no. 2">
       </div>
       <div id="spare-zone-wrap" style="display:none;">
@@ -3981,6 +3982,21 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
   [1, 2, 3, 4].forEach(function (n) {
     qs("zone" + n + "-list").innerHTML = zoneOptions(n).map(function (v) { return '<option value="' + v + '">'; }).join("");
   });
+  function spPosList() { return ["thermocouple", "turbine", "oxy-probe", "radiant-tube"].indexOf(spareType) >= 0 && typeof window.spPositionOptions === "function"; }
+  function spFillPosSelect(current) {
+    var sel = qs("spare-position-zone");
+    if (!spPosList()) { sel.innerHTML = ""; return; }
+    var groups = window.spPositionOptions(spareType, qs("spare-furnace").value);
+    var known = {};
+    var html = '<option value="">— select position —</option>';
+    groups.forEach(function (g) {
+      html += '<optgroup label="' + escapeHtml(g.label) + '">' + g.codes.map(function (c) { known[c] = 1; return '<option value="' + escapeHtml(c) + '">' + escapeHtml(c) + '</option>'; }).join("") + '</optgroup>';
+    });
+    if (current && !known[current]) html += '<option value="' + escapeHtml(current) + '">' + escapeHtml(current) + ' (saved)</option>';
+    sel.innerHTML = html;
+    sel.value = current || "";
+  }
+  qs("spare-furnace").addEventListener("input", function () { spFillPosSelect(qs("spare-position-zone").value); });
   function spareLocationText(x) {
     if (x.zone1 || x.zone2 || x.zone3 || x.zone4) return [x.zone1, x.zone2, x.zone3, x.zone4].filter(Boolean).join(", ");
     return x.position || "";
@@ -3991,6 +4007,9 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       b.classList.toggle("active", b.dataset.stype === spareType);
     });
     qs("spare-position-wrap").style.display = spareUsesZones() ? "none" : "block";
+    qs("spare-position-zone").style.display = spPosList() ? "block" : "none";
+    qs("spare-position").style.display = spPosList() ? "none" : "block";
+    spFillPosSelect(qs("spare-position-zone").value);
     qs("spare-zone-wrap").style.display = spareUsesZones() ? "block" : "none";
   }
 
@@ -4000,6 +4019,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     qs("spare-date").value = item ? item.date : todayISO();
     qs("spare-furnace").value = item ? item.furnace : "";
     qs("spare-position").value = item ? (item.position || "") : "";
+    spFillPosSelect(item ? (item.position || "") : "");
     qs("spare-zone1").value = item ? (item.zone1 || "") : "";
     qs("spare-zone2").value = item ? (item.zone2 || "") : "";
     qs("spare-zone3").value = item ? (item.zone3 || "") : "";
@@ -4091,7 +4111,8 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       rec.position = "";
       if (!rec.zone1 && !rec.zone2 && !rec.zone3 && !rec.zone4) { toast("Enter at least one zone position"); return; }
     } else {
-      rec.position = qs("spare-position").value.trim();
+      rec.position = spPosList() ? qs("spare-position-zone").value : qs("spare-position").value.trim();
+      if (spPosList() && !rec.position) { toast("Select a position"); return; }
     }
     var list = spareList(), wasEdit = !!spareEditId, label;
     if (spareEditId) {
@@ -5009,7 +5030,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v94 \u00B7 30 Dec 2026';
+const APP_VERSION = 'v95 \u00B7 30 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
@@ -14328,11 +14349,10 @@ SCREENS['ht-dashboard/turbine-oxy-schematic'] = dashScreen(dashTurbineOxyHtml, "
 
 /* ---- Thermocouple: a separate diagram for each furnace ---- */
 const THERMO_FURNACES = {
-  "TX80": { zones: [
-    { top: ["ETOP", "M1 TOP"], bot: ["EBOT", "M1 BOT"] },
-    { top: ["M2 TOP"], bot: ["M2 BOT"] },
-    { top: ["M3 TOP"], bot: ["M3 BOT"] },
-    { label: "Quench", top: ["OUTLET"], mid: ["OIL BATH"] },
+  "TX80": { quench: ["QB"], zones: [
+    { top: ["ETOP", "M1T"], bot: ["EBOT", "M1B"] },
+    { top: ["M2T"], bot: ["M2B"] },
+    { top: ["M3T", "EXIT", "END PLATE"] },
   ] },
   "TC160-1": { quench: ["Q TANK"], zones: [
     { top: ["TF", "TR"], bot: ["BF", "BR"] },
@@ -14346,11 +14366,11 @@ const THERMO_FURNACES = {
     { top: ["TF", "TR"], bot: ["BF"] },
     { top: ["TF", "TR"], bot: ["BF"] },
   ] },
-  "T120": { zones: [
-    { top: ["ET", "TF"], bot: ["EB", "BF"] },
+  "T120": { quench: ["QB"], zones: [
+    { top: ["ET", "TF"], bot: ["EB"] },
     { top: ["TR"], bot: ["BF"] },
-    { top: ["TR"], bot: ["BF"] },
-    { top: ["TR", "ENDPLATE"], mid: ["OIL BATH"] },
+    { top: ["TR"] },
+    { top: ["TR", "EP"] },
   ] },
 };
 function dashThermoHtml() {
@@ -14387,6 +14407,37 @@ function dashRadiantHtml() {
     ${RADIANT_FURNACES.map((name) => spCardHtml({ name, zones: radiantZones() }, "radiant-tube", spStats(name, "radiant-tube"), "radiant tubes",
       "Number in each circle = changes recorded for that tube. <b>Tap a circle</b> to see its history.")).join("")}`;
 }
+
+/* zone-wise position choices for the Spare management dropdown (thermocouple, turbine, oxyprobe, radiant tube) */
+window.spPositionOptions = function (type, furnace) {
+  const f = String(furnace || "").trim().toUpperCase();
+  const groups = [];
+  const add = (label, codes) => {
+    if (!codes || !codes.length) return;
+    let g = groups.find((x) => x.label === label);
+    if (!g) groups.push(g = { label, codes: [] });
+    codes.forEach((c) => { if (g.codes.indexOf(c) < 0) g.codes.push(c); });
+  };
+  if (type === "thermocouple") {
+    const names = f && THERMO_FURNACES[f] ? [f] : Object.keys(THERMO_FURNACES);
+    names.forEach((n) => {
+      const F = THERMO_FURNACES[n];
+      F.zones.forEach((Zn, i) => add("Zone " + (i + 1), [].concat(Zn.top || [], Zn.mid || [], Zn.bot || [])));
+      add("Quench tank", F.quench || []);
+    });
+  } else if (type === "turbine" || type === "oxy-probe") {
+    const F0 = TO_FURNACES.find((F) => F.name === f);
+    (F0 ? [F0] : TO_FURNACES).forEach((F) => {
+      for (let i = 1; i <= F.zones; i++) {
+        if (type === "turbine" && i <= F.t) add("Zone " + i, ["T" + i]);
+        if (type === "oxy-probe" && i <= F.o) add("Zone " + i, ["O2-" + i]);
+      }
+    });
+  } else if (type === "radiant-tube") {
+    radiantZones().forEach((Zn, i) => add("Zone " + (i + 1), [].concat(Zn.top, Zn.bot)));
+  }
+  return groups;
+};
 
 /* ---- Date-range share for these schematics: list (changes in the period) and schematic picture ---- */
 const SP_SHARE = {
