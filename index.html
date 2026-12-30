@@ -5030,7 +5030,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v95 \u00B7 30 Dec 2026';
+const APP_VERSION = 'v96 \u00B7 30 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
@@ -14351,16 +14351,17 @@ SCREENS['ht-dashboard/turbine-oxy-schematic'] = dashScreen(dashTurbineOxyHtml, "
 const THERMO_FURNACES = {
   "TX80": { quench: ["QB"], zones: [
     { top: ["ETOP", "M1T"], bot: ["EBOT", "M1B"] },
-    { top: ["M2T"], bot: ["M2B"] },
-    { top: ["M3T", "EXIT", "END PLATE"] },
+    { top: ["M2T"] },
+    { top: ["M3T", "EXIT"] },
+    { label: "Methanol cracker", top: ["END PLATE"] },
   ] },
-  "TC160-1": { quench: ["Q TANK"], zones: [
+  "TC160-1": { quench: ["QB"], zones: [
     { top: ["TF", "TR"], bot: ["BF", "BR"] },
     { top: ["TF", "TR"], bot: ["BF"] },
     { top: ["TF", "TR"], bot: ["BF"] },
     { top: ["TF", "TR"], bot: ["BF"] },
   ] },
-  "TC160-2": { quench: ["Q TANK"], zones: [
+  "TC160-2": { quench: ["QB"], zones: [
     { top: ["TF", "TR"], bot: ["BF", "BR"] },
     { top: ["TF", "TR"], bot: ["BF"] },
     { top: ["TF", "TR"], bot: ["BF"] },
@@ -14368,9 +14369,10 @@ const THERMO_FURNACES = {
   ] },
   "T120": { quench: ["QB"], zones: [
     { top: ["ET", "TF"], bot: ["EB"] },
-    { top: ["TR"], bot: ["BF"] },
+    { top: ["TR", "TR2"], bot: ["BF"] },
     { top: ["TR"] },
-    { top: ["TR", "EP"] },
+    { top: ["TR", "EXIT"] },
+    { label: "Methanol cracker", top: ["END PLATE"] },
   ] },
 };
 function dashThermoHtml() {
@@ -14382,7 +14384,7 @@ function dashThermoHtml() {
   return `
     <div class="card">
       <div class="section-label">Thermocouple schematic</div>
-      <div class="muted-note" style="font-size:12px;">Data comes from Spare management › Thermocouple on this phone. Enter the position as on the diagram, e.g. TF, TR, BF, BR, Q TANK.</div>
+      <div class="muted-note" style="font-size:12px;">Data comes from Spare management › Thermocouple on this phone. Enter the position as on the diagram, e.g. TF, TR, BF, BR, QB.</div>
     </div>
     ${dashShareCardHtml("sp-thermocouple", "thermocouple changes")}
     ${cards}`;
@@ -14422,7 +14424,7 @@ window.spPositionOptions = function (type, furnace) {
     const names = f && THERMO_FURNACES[f] ? [f] : Object.keys(THERMO_FURNACES);
     names.forEach((n) => {
       const F = THERMO_FURNACES[n];
-      F.zones.forEach((Zn, i) => add("Zone " + (i + 1), [].concat(Zn.top || [], Zn.mid || [], Zn.bot || [])));
+      F.zones.forEach((Zn, i) => add(Zn.label || "Zone " + (i + 1), [].concat(Zn.top || [], Zn.mid || [], Zn.bot || [])));
       add("Quench tank", F.quench || []);
     });
   } else if (type === "turbine" || type === "oxy-probe") {
