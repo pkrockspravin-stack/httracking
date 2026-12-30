@@ -3432,13 +3432,21 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
   function saveMeetingNotes() { safeSet(LS_MEETING_NOTES, meetingNotes); }
   function meetingNoteList() { return meetingNotes[meetingType]; }
   var mtgNoteEditId = null;
+  // A point is stored as {t: text, done: bool, remark: text}. Older plain-text points still open as not done.
+  function ptObj(p) { return typeof p === "string" ? { t: p, done: false, remark: "" } : { t: String(p.t || ""), done: !!p.done, remark: String(p.remark || "") }; }
+  function ptLi(p) {
+    var o = ptObj(p);
+    return "<li style='" + (o.done ? "text-decoration:line-through;color:#888;" : "") + "'>" + esc(o.t) + (o.done ? " ✓" : "") +
+      (o.remark ? " <i>— " + esc(o.remark) + "</i>" : "") + "</li>";
+  }
+  var mtgRemOpen = null; // {id, pi} = the point whose remark box is open
 
   function openMtgNoteForm(item) {
     mtgNoteEditId = item ? item.id : null;
     qs("mtg-note-form-title").textContent = item ? "Edit entry #" + item.n : "New discussion entry";
     qs("mtg-note-date").value = item ? item.date : todayISO();
     qs("mtg-note-title").value = item ? item.title : "";
-    qs("mtg-note-points").value = item ? item.points.join("\n") : "";
+    qs("mtg-note-points").value = item ? item.points.map(function (p) { return ptObj(p).t; }).join("\n") : "";
     showForm("mtg-note-form");
   }
   qs("mtg-note-add-btn").addEventListener("click", function () { openMtgNoteForm(null); });
@@ -3447,8 +3455,14 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
   qs("mtg-note-save-btn").addEventListener("click", function () {
     var points = qs("mtg-note-points").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
     if (!points.length) { toast("Add at least one discussion point"); return; }
-    var rec = { date: qs("mtg-note-date").value || todayISO(), title: qs("mtg-note-title").value.trim(), points: points };
     var list = meetingNoteList(), wasEdit = !!mtgNoteEditId, label;
+    var oldPts = [];
+    if (mtgNoteEditId) { var oi = findById(list, mtgNoteEditId); if (oi >= 0) oldPts = list[oi].points.map(ptObj); }
+    points = points.map(function (t) {
+      var keep = oldPts.filter(function (o) { return o.t === t; })[0];
+      return keep ? { t: t, done: keep.done, remark: keep.remark } : { t: t, done: false, remark: "" };
+    });
+    var rec = { date: qs("mtg-note-date").value || todayISO(), title: qs("mtg-note-title").value.trim(), points: points };
     if (mtgNoteEditId) {
       var i = findById(list, mtgNoteEditId);
       if (i >= 0) { rec.id = list[i].id; rec.n = list[i].n; list[i] = rec; label = "#" + rec.n; }
@@ -3472,7 +3486,9 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     if (dd) lines.push("Date: " + dd);
     if (x.title) lines.push("Topic: " + x.title);
     lines.push("");
-    x.points.forEach(function (p, i) { lines.push((i + 1) + ". " + p); });
+    x.points.map(ptObj).forEach(function (o, i) {
+      lines.push((i + 1) + ". " + (o.done ? "✅ ~" + o.t + "~" : o.t) + (o.remark ? " — Remark: " + o.remark : ""));
+    });
     return lines.join("\n");
   }
   function mtgNoteView(x) {
@@ -3540,7 +3556,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
         html += '<div class="obs-card"><div class="obs-card-top"><span class="obs-seq">#' + x.n + '</span>' +
           '<span class="obs-section">' + esc(x.title || typeLabel + " meeting") + '</span></div>' +
           '<div class="obs-body"><ul style="margin:0 0 6px 18px;padding:0;font-size:13px;line-height:1.6;">' +
-          x.points.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + '</ul></div></div>';
+          x.points.map(ptLi).join("") + '</ul></div></div>';
       });
       html += '<div class="btn-row" style="margin-top:12px;">' +
         '<button class="ghost" data-back="1" type="button">&#9664; Calendar</button>' +
@@ -3597,16 +3613,30 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     qs("mtg-note-empty").style.display = list.length ? "none" : "block";
     qs("mtg-note-empty").textContent = mtgDayFilter ? "No discussion points on " + fmtDate(mtgDayFilter) + "." : "No discussion points recorded yet.";
     qs("mtg-note-list").innerHTML = list.map(function (x) {
-      var bullets = x.points.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("");
+      var pts = x.points.map(ptObj);
+      var doneCount = pts.filter(function (o) { return o.done; }).length;
+      var bullets = pts.map(function (o, pi) {
+        var isRem = mtgRemOpen && mtgRemOpen.id === x.id && mtgRemOpen.pi === pi;
+        return '<li style="list-style:none;margin:0 0 8px 0;">' +
+          '<div style="display:flex;align-items:flex-start;gap:8px;">' +
+            '<button type="button" class="icon-btn" data-act="pt-done" data-id="' + x.id + '" data-pi="' + pi + '" title="Mark done" style="min-width:36px;padding:2px 6px;">' + (o.done ? "☑" : "☐") + '</button>' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div style="' + (o.done ? "text-decoration:line-through;color:var(--muted,#888);" : "") + '">' + esc(o.t) + '</div>' +
+              (o.remark && !isRem ? '<div style="font-size:12px;font-style:italic;color:var(--muted,#666);margin-top:2px;">Remark: ' + esc(o.remark) + '</div>' : '') +
+              (isRem ? '<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="pt-rem-input" value="' + esc(o.remark) + '" placeholder="Remark…" style="flex:1;padding:6px;font:inherit;"><button type="button" class="icon-btn accent" data-act="pt-remsave" data-id="' + x.id + '" data-pi="' + pi + '">Save</button></div>' : '') +
+            '</div>' +
+            (isRem ? '' : '<button type="button" class="icon-btn" data-act="pt-rem" data-id="' + x.id + '" data-pi="' + pi + '" title="Add remark">✎</button>') +
+          '</div></li>';
+      }).join("");
       return '<div class="obs-card">' +
         '<div class="obs-card-top">' +
           '<span class="obs-seq">#' + x.n + '</span>' +
           '<span class="obs-section">' + esc(x.title || typeLabel + " meeting") + '</span>' +
           '<span class="spacer"></span>' +
-          '<span class="obs-date">' + esc(x.date ? fmtDate(x.date) : "") + '</span>' +
+          '<span class="obs-date">' + (pts.length ? doneCount + "/" + pts.length + " done · " : "") + esc(x.date ? fmtDate(x.date) : "") + '</span>' +
         '</div>' +
         '<div class="obs-body">' +
-          '<ul style="margin:0 0 10px 18px; padding:0; font-size:13px; color:var(--text); line-height:1.6;">' + bullets + '</ul>' +
+          '<ul style="margin:0 0 10px 0; padding:0; font-size:13px; color:var(--text); line-height:1.5;">' + bullets + '</ul>' +
           '<div class="m-actions">' +
             '<button class="icon-btn accent" data-act="share" data-id="' + x.id + '">💬 Share</button>' +
             '<button class="icon-btn" data-act="view" data-id="' + x.id + '">👁 View</button>' +
@@ -3624,6 +3654,19 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     var i = findById(list, btn.dataset.id);
     if (i < 0) return;
     var x = list[i], act = btn.dataset.act;
+    if (act === "pt-done") {
+      var pa = +btn.dataset.pi, po = ptObj(x.points[pa]); po.done = !po.done; x.points[pa] = po;
+      saveMeetingNotes(); renderMeetingNotes(); return;
+    }
+    if (act === "pt-rem") {
+      mtgRemOpen = { id: x.id, pi: +btn.dataset.pi }; renderMeetingNotes();
+      var ri = document.getElementById("pt-rem-input"); if (ri) ri.focus(); return;
+    }
+    if (act === "pt-remsave") {
+      var pb = +btn.dataset.pi, pr = ptObj(x.points[pb]), inp = document.getElementById("pt-rem-input");
+      pr.remark = inp ? inp.value.trim() : pr.remark; x.points[pb] = pr;
+      mtgRemOpen = null; saveMeetingNotes(); renderMeetingNotes(); return;
+    }
     if (act === "edit") { openMtgNoteForm(x); return; }
     if (act === "share") { V14.shareWhatsApp(mtgNoteText(x)); return; }
     if (act === "view") { mtgNoteView(x); return; }
@@ -3638,9 +3681,9 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 
   qs("export-mtg-note-btn").addEventListener("click", function () {
     var typeLabel = MEETING_TYPES.filter(function (t) { return t[0] === meetingType; })[0][1];
-    var rows = [["Sr.No.", "Date", "Topic", "Discussion point"]];
+    var rows = [["Sr.No.", "Date", "Topic", "Discussion point", "Status", "Remark"]];
     meetingNoteList().slice().sort(function (a, b) { return a.n - b.n; }).forEach(function (x) {
-      x.points.forEach(function (p) { rows.push([x.n, x.date ? fmtDate(x.date) : "", x.title, p]); });
+      x.points.map(ptObj).forEach(function (o) { rows.push([x.n, x.date ? fmtDate(x.date) : "", x.title, o.t, o.done ? "Done" : "Open", o.remark]); });
     });
     triggerDownload(typeLabel.toLowerCase() + "_discussion_points.csv", toCsv(rows));
   });
@@ -4966,7 +5009,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v90 \u00B7 27 Dec 2026';
+const APP_VERSION = 'v91 \u00B7 30 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
