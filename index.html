@@ -5034,7 +5034,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v98 \u00B7 31 Dec 2026';
+const APP_VERSION = 'v99 \u00B7 31 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
@@ -14442,7 +14442,7 @@ window.spPositionOptions = function (type, furnace) {
       const c = [];
       if (type === "turbine") c.push("T" + z);
       if (type === "thermocouple") c.push("TC" + z);
-      if (type === "belt") c.push(cfgT.belt === "roller" ? "ROLLER" : "BELT Z" + z);
+      if (type === "belt") { add("Whole furnace", [cfgT.belt === "roller" ? "ROLLER" : "BELT"]); return groups; }
       if (c.length) add("Zone " + z, c);
     }
     return groups;
@@ -14484,10 +14484,8 @@ window.spTemperNames = function () { return ["Gas Fired Tempering", "Electrical 
 function spBeltKey(furnace, pos) {
   const cfg = TEMPER[String(furnace || "").trim().toUpperCase()];
   if (!cfg) return "BELT";
-  const s = String(pos || "");
-  if (cfg.belt === "roller" || /roller/i.test(s)) return "ROLLER";
-  const m = s.match(/(\d+)/);
-  return "BELTZ" + (m ? m[1] : "1");
+  if (cfg.belt === "roller" || /roller/i.test(String(pos || ""))) return "ROLLER";
+  return "BELT";
 }
 function spKeyOf(type, furnace, r) {
   if (type === "belt") return spBeltKey(furnace, r.position);
@@ -14511,7 +14509,7 @@ function temperStats(furnace, from, to) {
   });
   Object.assign(out, spStats(f, "turbine", from, to), spStats(f, "thermocouple", from, to));
   Object.assign(out, spStats(f, "belt", from, to));
-  Object.keys(out).forEach((k) => { if (!/^(H|T|TC|BELTZ|ROLLER)/.test(k)) delete out[k]; });
+  Object.keys(out).forEach((k) => { if (!/^(H|T|TC|BELT|ROLLER)/.test(k)) delete out[k]; });
   return out;
 }
 function temperSvg(furnace, stats, rangeMode) {
@@ -14527,19 +14525,11 @@ function temperSvg(furnace, stats, rangeMode) {
     if ((cfg.heater || []).indexOf(z) >= 0) s += spCircle("Heater Z" + z, "H" + z, f, "temper-heater", "Heater Z" + z, cx, 46, cnt("H" + z), 72, rangeMode);
     s += spCircle("T" + z, "T" + z, f, "turbine", "T" + z, cx, 104, cnt("T" + z), 130, rangeMode);
     s += spCircle("TC" + z, "TC" + z, f, "thermocouple", "TC" + z, cx, 160, cnt("TC" + z), 186, rangeMode);
-    if (cfg.belt === "roller") {
-      if (z === 1) {
-        s += spCircle("Rollers", "ROLLER", f, "belt", "Rollers", cx, 226, cnt("ROLLER"), 250, rangeMode);
-      }
-    } else {
-      s += spCircle("Belt Z" + z, "BELTZ" + z, f, "belt", "Belt Z" + z, cx, 226, cnt("BELTZ" + z), 250, rangeMode);
-    }
   }
-  if (cfg.belt !== "roller") {
-    s += `<rect x="0" y="196" width="${W}" height="10" fill="#B7791F" opacity="0.5"/>`;
-  } else {
-    s += `<text x="${W / 2}" y="226" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.6">Roller line (batch)</text>`;
-  }
+  s += `<rect x="0" y="196" width="${W}" height="10" fill="#B7791F" opacity="0.5"/>`;
+  const bKey = cfg.belt === "roller" ? "ROLLER" : "BELT";
+  const bLabel = cfg.belt === "roller" ? "Rollers" : "Belt";
+  s += spCircle(bLabel, bKey, f, "belt", bLabel, W / 2, 226, stats[bKey] ? stats[bKey].count : 0, 250, rangeMode);
   s += `</svg>`;
   return s;
 }
@@ -14548,7 +14538,7 @@ function dashTemperHtml() {
     const cfg = TEMPER[f];
     const st = temperStats(f);
     const sum = (pre) => Object.keys(st).filter((k) => k.indexOf(pre) === 0 && (pre !== "T" || !/^TC/.test(k))).reduce((a, k) => a + st[k].count, 0);
-    const bl = Object.keys(st).filter((k) => /^(BELTZ|ROLLER)/.test(k)).reduce((a, k) => a + st[k].count, 0);
+    const bl = Object.keys(st).filter((k) => /^(BELT|ROLLER)/.test(k)).reduce((a, k) => a + st[k].count, 0);
     return `
     <div class="card">
       <div class="section-label">${esc(f)} · ${esc(cfg.label)}</div>
