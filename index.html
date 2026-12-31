@@ -3982,7 +3982,11 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
   [1, 2, 3, 4].forEach(function (n) {
     qs("zone" + n + "-list").innerHTML = zoneOptions(n).map(function (v) { return '<option value="' + v + '">'; }).join("");
   });
-  function spPosList() { return ["thermocouple", "turbine", "oxy-probe", "radiant-tube"].indexOf(spareType) >= 0 && typeof window.spPositionOptions === "function"; }
+  function spPosList() {
+    var isT = !!(window.spIsTemper && window.spIsTemper(qs("spare-furnace").value));
+    var ok = ["thermocouple", "turbine", "oxy-probe", "radiant-tube"].indexOf(spareType) >= 0 || (spareType === "belt" && isT);
+    return !!ok && typeof window.spPositionOptions === "function";
+  }
   function spFillPosSelect(current) {
     var sel = qs("spare-position-zone");
     if (!spPosList()) { sel.innerHTML = ""; return; }
@@ -4147,7 +4151,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
       statCell(lastDate ? fmtDate(lastDate) : "–", "Last recorded");
 
     fillEquipFilter("spare-f-furnace", list.map(function (x) { return x.furnace; }));
-    qs("furnace-list-spare").innerHTML = FURNACES.map(function (v) { return '<option value="' + escapeHtml(v) + '">'; }).join("");
+    qs("furnace-list-spare").innerHTML = FURNACES.concat(window.spTemperNames ? window.spTemperNames() : []).map(function (v) { return '<option value="' + escapeHtml(v) + '">'; }).join("");
     var ff = qs("spare-f-furnace").value, q = qs("spare-f-q").value.trim().toLowerCase();
     var rows = list.filter(function (x) {
       if (ff !== "all" && x.furnace !== ff) return false;
@@ -5030,11 +5034,11 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v96 \u00B7 30 Dec 2026';
+const APP_VERSION = 'v98 \u00B7 31 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
-  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'Turbine & oxy schematic', 'Thermocouple schematic', 'HTSA schematic'] },
+  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'Turbine & oxy schematic', 'Thermocouple schematic', 'Tempering schematic', 'HTSA schematic'] },
   { name: 'Production',          color: '#D9A441', icon: '\u{1F3ED}', items: ['2 hourly report', 'Shift report', 'Daily report', 'Production data report', 'Scrap data'] },
   { name: 'Manpower Deployment', color: '#B8732B', icon: '\u{1F465}', items: ['Shift manpower', 'Weekly manpower schedule', 'Leave management', 'Attendance sheet'] },
   { name: 'Quality',             color: '#7B4B94', icon: '\u{2705}', items: ['Quality abnormality', 'Quarantine', 'Quality complaints', 'Quality report'] },
@@ -14108,7 +14112,7 @@ SCREENS['ht-dashboard/spare-schematic'] = dashScreen(dashSpareHtml, "Spare schem
 /* ---- HT Dashboard spare schematics (v94): Turbine & oxy, Thermocouple, Radiant tube.
    Counts come from Spare management on this phone. Position text is matched ignoring spaces, hyphens and capitals
    ("O2 1", "o2-1" and "O21" all match). Each has a date-range card: list share and schematic picture. ---- */
-const SP_TYPE_TITLE = { turbine: "Turbine", "oxy-probe": "Oxyprobe", belt: "Belt", thermocouple: "Thermocouple", "radiant-tube": "Radiant tube" };
+const SP_TYPE_TITLE = { turbine: "Turbine", "oxy-probe": "Oxyprobe", belt: "Belt", thermocouple: "Thermocouple", "radiant-tube": "Radiant tube", heater: "Heater", "temper-heater": "Heater" };
 const SP_GRID_H = 280;
 const TO_H = 262;
 function spNorm(raw) { return String(raw || "").toUpperCase().replace(/[\s_\-]+/g, ""); }
@@ -14124,7 +14128,7 @@ function spStats(furnace, type, from, to) {
   spRecords(type).forEach((r) => {
     if (String(r.furnace || "").trim().toUpperCase() !== furnace) return;
     if ((from || to) && !spInRange(r.date, from, to)) return;
-    const k = type === "belt" ? "BELT" : spNorm(r.position);
+    const k = spKeyOf(type, furnace, r);
     if (!k) return;
     const s = st[k] || (st[k] = { count: 0, last: null });
     s.count++;
@@ -14213,14 +14217,26 @@ function spCardHtml(F, type, stats, title, note, allowedKeys) {
     </div>`;
 }
 function toHistoryModal(furnace, key, type, label, host) {
-  const hits = spRecords(type).filter((r) => {
+  const recType = type === "temper-heater" ? "heater" : type;
+  const hits = spRecords(recType).filter((r) => {
     if (String(r.furnace || "").trim().toUpperCase() !== furnace) return false;
-    return (type === "belt" ? "BELT" : spNorm(r.position)) === key;
+    if (type === "temper-heater") {
+      const n = parseInt(String(key).replace(/^H/, ""), 10);
+      return !!String(r["zone" + n] || "").trim();
+    }
+    return spKeyOf(type, furnace, r) === key;
   }).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const posText = (r) => {
+    if (type === "temper-heater") {
+      const n = parseInt(String(key).replace(/^H/, ""), 10);
+      return "Zone " + n + ": " + String(r["zone" + n] || "");
+    }
+    return type === "belt" ? String(r.position || "") : String(r.position || "");
+  };
   const rows = hits.map((r) => `<tr>
       <td style="white-space:nowrap;">${dashSpareDate(r.date)}</td>
       <td style="white-space:nowrap;">${esc(furnace)}</td>
-      <td><b>${esc(label)}</b></td>
+      <td><b>${esc(label)}</b>${posText(r) && type !== "temper-heater" && posText(r) !== label ? " <span style=\"color:#666;\">" + esc(posText(r)) + "</span>" : ""}</td>
       <td style="color:#C0392B;">${esc(r.problem || "")}</td>
       <td>${esc(r.action || "")}</td>
       <td style="text-align:center;font-weight:700;">${r.days !== "" && r.days !== undefined && r.days !== null ? esc(r.days) : "–"}</td>
@@ -14420,6 +14436,17 @@ window.spPositionOptions = function (type, furnace) {
     if (!g) groups.push(g = { label, codes: [] });
     codes.forEach((c) => { if (g.codes.indexOf(c) < 0) g.codes.push(c); });
   };
+  if (TEMPER[f]) {
+    const cfgT = TEMPER[f];
+    for (let z = 1; z <= cfgT.zones; z++) {
+      const c = [];
+      if (type === "turbine") c.push("T" + z);
+      if (type === "thermocouple") c.push("TC" + z);
+      if (type === "belt") c.push(cfgT.belt === "roller" ? "ROLLER" : "BELT Z" + z);
+      if (c.length) add("Zone " + z, c);
+    }
+    return groups;
+  }
   if (type === "thermocouple") {
     const names = f && THERMO_FURNACES[f] ? [f] : Object.keys(THERMO_FURNACES);
     names.forEach((n) => {
@@ -14441,17 +14468,130 @@ window.spPositionOptions = function (type, furnace) {
   return groups;
 };
 
+/* ---- Tempering schematics (v97): five tempering lines, each zone with heater (where fitted), turbine,
+   thermocouple and belt (or rollers on the electrical batch line). Data from Spare management. ---- */
+const TEMPER = {
+  "GAS FIRED TEMPERING": { label: "TX80 line · gas fired tempering", zones: 3, heater: [1, 2, 3], belt: "belt" },
+  "ELECTRICAL TEMPERING": { label: "Electrical tempering · batch fired (rollers)", zones: 1, heater: [], belt: "roller" },
+  "TC160-1 TEMPERING": { label: "TC160-1 tempering", zones: 4, heater: [1, 2, 3], belt: "belt" },
+  "TC160-2 TEMPERING": { label: "TC160-2 tempering", zones: 4, heater: [], belt: "belt" },
+  "T120 TEMPERING": { label: "T120 furnace tempering · electric heater", zones: 3, heater: [1, 2, 3], belt: "belt" },
+};
+const TEMPER_H = 262;
+window.spIsTemper = function (furnace) { return !!TEMPER[String(furnace || "").trim().toUpperCase()]; };
+window.spTemperNames = function () { return ["Gas Fired Tempering", "Electrical Tempering", "TC160-1 Tempering", "TC160-2 Tempering", "T120 Tempering"]; };
+/* belt key: zone number from the position text ("Zone 2", "BELT Z2", "2"); electrical line uses rollers */
+function spBeltKey(furnace, pos) {
+  const cfg = TEMPER[String(furnace || "").trim().toUpperCase()];
+  if (!cfg) return "BELT";
+  const s = String(pos || "");
+  if (cfg.belt === "roller" || /roller/i.test(s)) return "ROLLER";
+  const m = s.match(/(\d+)/);
+  return "BELTZ" + (m ? m[1] : "1");
+}
+function spKeyOf(type, furnace, r) {
+  if (type === "belt") return spBeltKey(furnace, r.position);
+  return spNorm(r.position);
+}
+/* counts per zone key: H1.. (heater: zone field filled), T1.. (turbine), TC1.. (thermocouple), BELTZ1.. / ROLLER */
+function temperStats(furnace, from, to) {
+  const f = String(furnace || "").trim().toUpperCase();
+  const cfg = TEMPER[f];
+  if (!cfg) return {};
+  const out = {};
+  const bump = (k, rec) => {
+    const s = out[k] || (out[k] = { count: 0, last: null });
+    s.count++;
+    if (!s.last || String(rec.date || "") > String(s.last.date || "")) s.last = rec;
+  };
+  spRecords("heater").forEach((r) => {
+    if (String(r.furnace || "").trim().toUpperCase() !== f) return;
+    if ((from || to) && !spInRange(r.date, from, to)) return;
+    (cfg.heater || []).forEach((n) => { if (String(r["zone" + n] || "").trim()) bump("H" + n, r); });
+  });
+  Object.assign(out, spStats(f, "turbine", from, to), spStats(f, "thermocouple", from, to));
+  Object.assign(out, spStats(f, "belt", from, to));
+  Object.keys(out).forEach((k) => { if (!/^(H|T|TC|BELTZ|ROLLER)/.test(k)) delete out[k]; });
+  return out;
+}
+function temperSvg(furnace, stats, rangeMode) {
+  const f = String(furnace || "").trim().toUpperCase();
+  const cfg = TEMPER[f];
+  const Z = cfg.zones, W = 600, H = TEMPER_H, zw = W / Z;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(f)} tempering schematic" style="display:block;max-width:100%;">`;
+  for (let z = 1; z <= Z; z++) {
+    const x0 = (z - 1) * zw, cx = x0 + zw / 2;
+    s += `<rect x="${x0 + 3}" y="4" width="${zw - 6}" height="236" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.35"/>`;
+    s += `<text x="${cx}" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">Zone ${z}</text>`;
+    const cnt = (k) => (stats[k] ? stats[k].count : 0);
+    if ((cfg.heater || []).indexOf(z) >= 0) s += spCircle("Heater Z" + z, "H" + z, f, "temper-heater", "Heater Z" + z, cx, 46, cnt("H" + z), 72, rangeMode);
+    s += spCircle("T" + z, "T" + z, f, "turbine", "T" + z, cx, 104, cnt("T" + z), 130, rangeMode);
+    s += spCircle("TC" + z, "TC" + z, f, "thermocouple", "TC" + z, cx, 160, cnt("TC" + z), 186, rangeMode);
+    if (cfg.belt === "roller") {
+      if (z === 1) {
+        s += spCircle("Rollers", "ROLLER", f, "belt", "Rollers", cx, 226, cnt("ROLLER"), 250, rangeMode);
+      }
+    } else {
+      s += spCircle("Belt Z" + z, "BELTZ" + z, f, "belt", "Belt Z" + z, cx, 226, cnt("BELTZ" + z), 250, rangeMode);
+    }
+  }
+  if (cfg.belt !== "roller") {
+    s += `<rect x="0" y="196" width="${W}" height="10" fill="#B7791F" opacity="0.5"/>`;
+  } else {
+    s += `<text x="${W / 2}" y="226" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.6">Roller line (batch)</text>`;
+  }
+  s += `</svg>`;
+  return s;
+}
+function dashTemperHtml() {
+  const cards = Object.keys(TEMPER).map((f) => {
+    const cfg = TEMPER[f];
+    const st = temperStats(f);
+    const sum = (pre) => Object.keys(st).filter((k) => k.indexOf(pre) === 0 && (pre !== "T" || !/^TC/.test(k))).reduce((a, k) => a + st[k].count, 0);
+    const bl = Object.keys(st).filter((k) => /^(BELTZ|ROLLER)/.test(k)).reduce((a, k) => a + st[k].count, 0);
+    return `
+    <div class="card">
+      <div class="section-label">${esc(f)} · ${esc(cfg.label)}</div>
+      ${dashStatRow([
+        ...((cfg.heater || []).length ? [{ label: "Heater changes", value: sum("H"), color: "#C0392B" }] : []),
+        { label: "Turbine changes", value: sum("T"), color: "#3B8BD9" },
+        { label: "Thermocouple changes", value: sum("TC") },
+        { label: cfg.belt === "roller" ? "Roller changes" : "Belt changes", value: bl },
+      ])}
+      ${temperSvg(f, st, false)}
+      <div class="muted-note" style="margin-top:8px;font-size:12px;">
+        Number in each circle = changes recorded for that position. <b>Tap a circle</b> to see its history.
+        <span style="color:#5A5246;">■ 0</span> &nbsp; <span style="color:#2A7A56;">■ 1</span> &nbsp; <span style="color:#9A7B00;">■ 2</span> &nbsp; <span style="color:#C0392B;">■ 3+</span>
+      </div>
+    </div>`;
+  }).join("");
+  return `
+    <div class="card">
+      <div class="section-label">Tempering schematic</div>
+      <div class="muted-note" style="font-size:12px;">Data comes from Spare management on this phone. Use the furnace names Gas Fired Tempering, Electrical Tempering, TC160-1 Tempering, TC160-2 Tempering or T120 Tempering. Heater changes are entered in the zone boxes of the heater form; turbine, thermocouple and belt use the zone-wise position list.</div>
+    </div>
+    ${dashShareCardHtml("sp-tempering", "tempering changes")}
+    ${cards}`;
+}
+SCREENS['ht-dashboard/tempering-schematic'] = dashScreen(dashTemperHtml, "Tempering schematic");
+
 /* ---- Date-range share for these schematics: list (changes in the period) and schematic picture ---- */
 const SP_SHARE = {
   thermocouple: { title: "Thermocouple", types: ["thermocouple"], H: SP_GRID_H, furnaces: () => Object.keys(THERMO_FURNACES),
     svg: (f, st, rm) => spGridSvg(Object.assign({ name: f }, THERMO_FURNACES[f]), st, "thermocouple", rm) },
   "turbine-oxy": { title: "Turbine, oxy and belt", types: ["turbine", "oxy-probe", "belt"], H: TO_H, furnaces: () => TO_FURNACES.map((F) => F.name),
     svg: (f, st, rm) => toSvg(TO_FURNACES.find((F) => F.name === f), st, rm) },
+  tempering: { title: "Tempering", types: ["heater", "turbine", "thermocouple", "belt"], H: TEMPER_H, furnaces: () => Object.keys(TEMPER),
+    svg: (f, st, rm) => temperSvg(f, st, rm), stats: (f, from, to) => temperStats(f, from, to) },
   radiant: { title: "Radiant tube", types: ["radiant-tube"], H: SP_GRID_H, furnaces: () => RADIANT_FURNACES,
     svg: (f, st, rm) => spGridSvg({ name: f, zones: radiantZones() }, st, "radiant-tube", rm) },
 };
 function spChangeText(r, t) {
-  return dashSpareDate(r.date) + " · " + SP_TYPE_TITLE[t] + (t === "belt" ? "" : " " + String(r.position || "").trim());
+  if (t === "heater") {
+    const zs = [1, 2, 3, 4].map((n) => (String(r["zone" + n] || "").trim() ? "Z" + n + " " + String(r["zone" + n]).trim() : "")).filter(Boolean).join(", ");
+    return dashSpareDate(r.date) + " · Heater " + zs;
+  }
+  return dashSpareDate(r.date) + " · " + SP_TYPE_TITLE[t] + (t === "belt" ? " " + String(r.position || "").trim() : " " + String(r.position || "").trim());
 }
 async function dashSpPicture(key, from, to, sub) {
   const def = SP_SHARE[key];
@@ -14461,7 +14601,7 @@ async function dashSpPicture(key, from, to, sub) {
     const items = spRecordsR(f, def.types, from, to);
     if (!items.length) continue;
     const host = document.createElement("div");
-    host.innerHTML = def.svg(f, spStatsR(f, def.types, from, to), true);
+    host.innerHTML = def.svg(f, def.stats ? def.stats(f, from, to) : spStatsR(f, def.types, from, to), true);
     const svg = host.querySelector("svg");
     svg.setAttribute("width", 600); svg.setAttribute("height", def.H);
     svg.style.color = "#222";
