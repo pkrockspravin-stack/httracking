@@ -1377,6 +1377,9 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     <button class="primary add-btn" id="spare-add-btn" type="button">+ New history entry</button>
     <button class="ghost add-btn" id="spare-import-btn" type="button" style="margin-top:8px;">⬆ Import heater history (Excel / CSV)</button>
     <input type="file" id="spare-import-file" accept=".xlsx,.csv" style="display:none;" />
+    <button class="ghost add-btn" id="spare-xlsx-btn" type="button" style="margin-top:8px;">⬆ Import maintenance log (Excel)</button>
+    <input type="file" id="spare-xlsx-file" accept=".xlsx" style="display:none;" />
+    <button class="ghost add-btn" id="spare-sync-btn" type="button" style="margin-top:8px;">⟳ Sync spare data</button>
 
     <div class="card mform" id="spare-form">
       <h2 id="spare-form-title">New entry</h2>
@@ -4096,6 +4099,121 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
     if (!file) return;
     try { await importHeaterFile(file); } catch (e) { alert(e && e.message ? e.message : "Could not read this file."); }
   });
+  // ---- Maintenance log (Excel): Thermocouple, Belt, Turbine & Oxyprobe sheets (heater rows picked up too) ----
+  var SP_FURNACE_ALIAS = { "electric tempering": "Electrical Tempering", "electrical tempering": "Electrical Tempering", "gas fired tempering": "Gas Fired Tempering" };
+  function spCanonFurnace(v) {
+    var t = String(v == null ? "" : v).trim().replace(/\s+/g, " "), u = t.toLowerCase();
+    if (SP_FURNACE_ALIAS[u]) return SP_FURNACE_ALIAS[u];
+    var known = FURNACES.concat(window.spTemperNames ? window.spTemperNames() : []);
+    var hit = known.filter(function (k) { return k.toLowerCase() === u; })[0];
+    return hit || t.toUpperCase();
+  }
+  function spNormPos(type, raw) {
+    var s = String(raw == null ? "" : raw).trim().toUpperCase();
+    if (!s) return "";
+    var m = s.match(/^TR[\s-]*(\d+)$/);
+    if (type === "turbine" && m) return "T" + m[1];
+    return s.replace(/\s+/g, " ");
+  }
+  function spRecKey(type, r) {
+    return [type, r.furnace, r.date, r.position || "", r.zone1 || "", r.zone2 || "", r.zone3 || "", r.zone4 || "", r.problem || "", r.action || "", r.days === undefined ? "" : r.days].join("|");
+  }
+  async function importMaintenanceLog(file) {
+    var ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (ext !== "xlsx") throw new Error("Please choose the maintenance log .xlsx file.");
+    var sheets = await readXlsx(await file.arrayBuffer(), true);
+    var types = ["heater", "thermocouple", "belt", "turbine", "oxy-probe"];
+    var found = { heater: [], thermocouple: [], belt: [], turbine: [], "oxy-probe": [] };
+    var have = {}, skipped = 0, bad = 0, used = 0;
+    types.forEach(function (t) { spareData[t].forEach(function (x) { have[spRecKey(t, x)] = true; }); });
+    var add = function (type, rec) {
+      var k = spRecKey(type, rec);
+      if (have[k]) { skipped++; return; }
+      have[k] = true; found[type].push(rec);
+    };
+    sheets.forEach(function (sh) {
+      var name = String(sh.name || ""), rows = sh.rows || [];
+      var kind = /thermo/i.test(name) ? "thermo" : /belt/i.test(name) ? "belt" : /turbine|oxy/i.test(name) ? "turb" : null;
+      if (!kind) return;
+      var h = rows.findIndex(function (r) {
+        var c = (r || []).map(function (x) { return String(x == null ? "" : x).trim().toLowerCase(); });
+        return c.some(function (x) { return /^date$/.test(x); }) && c.some(function (x) { return /^furnace$/.test(x); });
+      });
+      if (h < 0) return;
+      used++;
+      var head = rows[h].map(function (x) { return String(x == null ? "" : x).trim().toLowerCase(); });
+      var idx = function (re) { return head.findIndex(function (x) { return re.test(x); }); };
+      var col = { date: idx(/^date/), furnace: idx(/^furnace/), spare: idx(/^spare/), quench: idx(/quench/), problem: idx(/^problem/), action: idx(/^action/), days: idx(/^days/),
+        z: [idx(/zone\s*1/), idx(/zone\s*2/), idx(/zone\s*3/), idx(/zone\s*4/)] };
+      var cell = function (r, i) { return i >= 0 && r[i] != null ? r[i] : ""; };
+      rows.slice(h + 1).forEach(function (r) {
+        if (!r || !r.some(function (c) { return c !== null && c !== undefined && String(c).trim() !== ""; })) return;
+        var date = heaterDateIso(cell(r, col.date)), furnace = spCanonFurnace(cell(r, col.furnace));
+        if (!date || !furnace) return;
+        var dv = Number(cell(r, col.days));
+        var base = { date: date, furnace: furnace, problem: String(cell(r, col.problem)).trim(), action: String(cell(r, col.action)).trim(),
+          days: String(cell(r, col.days)).trim() === "" || !isFinite(dv) ? "" : dv };
+        if (kind === "belt") { if (/heater/i.test(base.problem + " " + base.action)) return; add("belt", Object.assign({}, base, { position: "" })); return; }
+        if (kind === "turb") {
+          var sp = String(cell(r, col.spare)).toLowerCase();
+          var type = /oxy/.test(sp) ? "oxy-probe" : /turbine/.test(sp) ? "turbine" : null;
+          if (!type) return;
+          var any = false;
+          [0, 1, 2, 3].forEach(function (i) { var p = spNormPos(type, cell(r, col.z[i])); if (p) { any = true; add(type, Object.assign({}, base, { position: p })); } });
+          if (!any) bad++;
+          return;
+        }
+        var hz = [0, 1, 2, 3].map(function (i) { return String(cell(r, col.z[i])).trim().toUpperCase(); });
+        var heaterRow = hz.some(function (v) { return /^Z\d/.test(v); });
+        if (heaterRow) {
+          var hr = Object.assign({}, base, { position: "", zone1: "", zone2: "", zone3: "", zone4: "" });
+          hz.forEach(function (v, i) { if (/^Z\d/.test(v)) hr["zone" + (i + 1)] = v; });
+          add("heater", hr);
+        }
+        var isTemper = !!(window.spIsTemper && window.spIsTemper(furnace));
+        var anyT = false;
+        hz.forEach(function (v, i) {
+          if (!v || /^Z\d/.test(v)) return;
+          anyT = true;
+          add("thermocouple", Object.assign({}, base, { position: isTemper ? "TC" + (i + 1) : v }));
+        });
+        if (String(cell(r, col.quench)).trim()) { anyT = true; add("thermocouple", Object.assign({}, base, { position: "QB" })); }
+        if (!heaterRow && !anyT) bad++;
+      });
+    });
+    if (!used) throw new Error("No Thermocouple, Belt or Turbine and Oxy probe sheet with Date and Furnace columns was found.");
+    var label = { heater: "Heater", thermocouple: "Thermocouple", belt: "Belt", turbine: "Turbine", "oxy-probe": "Oxyprobe" };
+    var total = 0, lines = [];
+    types.forEach(function (t) { if (found[t].length) { lines.push(label[t] + ": " + found[t].length); total += found[t].length; } });
+    if (!total) { alert("No new records in this file." + (skipped ? " " + skipped + " row(s) are already in the list." : "")); return; }
+    if (!confirm("Import " + total + " new record(s)?\n" + lines.join("\n") + (skipped ? "\n" + skipped + " already in the list (skipped)" : "") + (bad ? "\n" + bad + " row(s) without a position skipped" : ""))) return;
+    types.forEach(function (t) {
+      var n = 0; spareData[t].forEach(function (x) { if (x.n > n) n = x.n; });
+      found[t].forEach(function (rec) { rec.id = uid(); rec.n = ++n; spareData[t].push(rec); });
+    });
+    saveSpareData();
+    renderSpare();
+    toast(total + " records imported from the maintenance log");
+  }
+  qs("spare-xlsx-btn").addEventListener("click", function () { qs("spare-xlsx-file").click(); });
+  qs("spare-xlsx-file").addEventListener("change", async function () {
+    var file = this.files[0];
+    this.value = "";
+    if (!file) return;
+    try { await importMaintenanceLog(file); } catch (e) { alert(e && e.message ? e.message : "Could not read this file."); }
+  });
+  // Sync for spare data: runs the main Sync, and the spare screen re-reads whatever arrived from other phones
+  qs("spare-sync-btn").addEventListener("click", function () {
+    var b = document.getElementById("syncNowBtn");
+    if (b) { b.click(); toast("Syncing spare data..."); } else toast("Sync is not available here");
+  });
+  window.spareReload = function () {
+    var d = safeGet(LS_SPARE, null);
+    if (!d || typeof d !== "object") return;
+    SPARE_TYPES.forEach(function (t) { if (!Array.isArray(d[t[0]])) d[t[0]] = []; });
+    spareData = d;
+    if (document.getElementById("spare-list-title")) renderSpare();
+  };
   qs("spare-cancel-btn").addEventListener("click", function () { spareEditId = null; hideForm("spare-form"); });
 
   qs("spare-save-btn").addEventListener("click", function () {
@@ -5034,7 +5152,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v99 \u00B7 31 Dec 2026';
+const APP_VERSION = 'v100 \u00B7 31 Dec 2026';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
@@ -5550,6 +5668,7 @@ function mergeSyncValues(key, localStr, remoteStr, baseFps) {
 let _uiPending = false;
 function refreshAfterSync() {
   reloadStateFromLocalStorage();
+  if (window.spareReload) window.spareReload();
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { _uiPending = true; return; }
   _uiPending = false; renderMain();
