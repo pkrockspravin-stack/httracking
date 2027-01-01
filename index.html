@@ -1767,7 +1767,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
   // Keys saved on the Others / Meeting screens. Each save is sent to sync like every other section.
   var OTHERS_SYNC_KEYS = ["ht_meeting_att_v1", "ht_meeting_notes_v1", "ht_spare_history_v1",
     "ht_bd_log_v1", "ht_cycle_log_v1", "ht_gemba_log_v2", "ht_pm_log_v1", "ht_projects_log_v1",
-    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1"];
+    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1", "ht_schedule_v1"];
   function safeSet(key, val) {
     try {
       var next = JSON.stringify(val), prev = localStorage.getItem(key);
@@ -5152,11 +5152,11 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
    To add a screen for an item later, register it in SCREENS below
    using the key "moduleId/itemId".
 ------------------------------------------------------------------- */
-const APP_VERSION = 'v100 \u00B7 31 Dec 2026';
+const APP_VERSION = 'v101 \u00B7 1 Jan 2027';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const RAW = [
-  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'Turbine & oxy schematic', 'Thermocouple schematic', 'Tempering schematic', 'HTSA schematic'] },
+  { name: 'HT Dashboard',        color: '#C2562E', icon: '\u{1F4CA}', items: ['Production Summary', 'HT KPI', 'HT Consumption', 'HTSA', 'Safety', 'Quality', 'Spare schematic', 'Turbine & oxy schematic', 'Thermocouple schematic', 'Tempering schematic', 'Schedule summary', 'HTSA schematic'] },
   { name: 'Production',          color: '#D9A441', icon: '\u{1F3ED}', items: ['2 hourly report', 'Shift report', 'Daily report', 'Production data report', 'Scrap data'] },
   { name: 'Manpower Deployment', color: '#B8732B', icon: '\u{1F465}', items: ['Shift manpower', 'Weekly manpower schedule', 'Leave management', 'Attendance sheet'] },
   { name: 'Quality',             color: '#7B4B94', icon: '\u{2705}', items: ['Quality abnormality', 'Quarantine', 'Quality complaints', 'Quality report'] },
@@ -5164,6 +5164,7 @@ const RAW = [
   { name: 'Safety',              color: '#D64545', icon: '\u{1F9BA}', items: ['Safety list', 'HIRA observations', 'Safety points check'] },
   { name: 'Daily Monitoring',    color: '#2A8C7C', icon: '\u{1F4C8}', items: ['Energy reading', 'Gas levels', 'Gemba walks', 'Consumables tracking', 'Tooling stock'] },
   { name: 'HT Planning',         color: '#5A6B7B', icon: '\u{1F5D3}\u{FE0F}', items: ['HT inventory', 'Monthly planning', 'Daily planning'] },
+  { name: 'Schedule Log',        color: '#4A6FA5', icon: '\u{1F4C5}', items: ['Schedule log'] },
   { name: 'Projects',            color: '#8C6D2F', icon: '\u{1F4CB}', items: ['HT projects tracking'] },
   { name: 'HT Cost',             color: '#3F8E45', icon: '\u{1F4B0}', items: ['Gases consumption', 'Energy consumption', 'Cost/Kg'] },
   { name: 'HT KPI',              color: '#C2562E', icon: '\u{1F3AF}', items: ['OEE', 'Cost/Kg', 'Production tonnage', 'IFK', 'Safety accident rate'] },
@@ -5669,6 +5670,7 @@ let _uiPending = false;
 function refreshAfterSync() {
   reloadStateFromLocalStorage();
   if (window.spareReload) window.spareReload();
+  if (window.scheduleReload) window.scheduleReload();
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { _uiPending = true; return; }
   _uiPending = false; renderMain();
@@ -5794,7 +5796,7 @@ async function pullKeyFull(key, fresh) {
 function extraSyncKeys() {
   return ["ht_meeting_att_v1", "ht_meeting_notes_v1", "ht_spare_history_v1",
     "ht_bd_log_v1", "ht_cycle_log_v1", "ht_gemba_log_v2", "ht_pm_log_v1", "ht_projects_log_v1",
-    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1"];
+    "ht_tpm_log_v1", "ht_training_log_v1", "ht_validation_plan_v1", "ht_validation_reports_v1", "ht_war_log_v1", "ht_schedule_v1"];
 }
 async function flushDirty() {
   const d = syncDirty(); const qByKey = {};
@@ -14683,6 +14685,309 @@ function dashTemperHtml() {
     ${cards}`;
 }
 SCREENS['ht-dashboard/tempering-schematic'] = dashScreen(dashTemperHtml, "Tempering schematic");
+
+function schEsc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\n/g, "<br>"); }
+/* ---- Schedule log (v101): HT Meeting & Training Planner workbook.
+   Reads Calendar (year, month, busy threshold) and Schedule_Log (events, repeats). Month grid + slicers
+   (Category, Type, Line, Status). Shown as the Schedule log screen and on the HT Dashboard. Synced. ---- */
+const SCH_KEY = "ht_schedule_v1";
+const SCH_STATUS_COL = { Planned: "#2F6DB5", Done: "#2A7A56", Postponed: "#9A7B00", Cancelled: "#C0392B" };
+const SCH_GROUPS = [["category", "Category"], ["type", "Type"], ["line", "Line"], ["status", "Status"]];
+const SCH_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const SCH_WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+var schState = null;
+function schLoad() {
+  try { var d = JSON.parse(localStorage.getItem(SCH_KEY) || "null"); if (d && Array.isArray(d.events)) return d; } catch (e) {}
+  return { events: [], cal: null };
+}
+function schSave(d) {
+  var json = JSON.stringify(d);
+  try { localStorage.setItem(SCH_KEY, json); } catch (e) {}
+  if (typeof window.syncPushKey === "function") window.syncPushKey(SCH_KEY, json);
+}
+function schInitState() {
+  if (schState) return schState;
+  var d = schLoad(), now = new Date();
+  var y = d.cal && d.cal.year ? d.cal.year : now.getFullYear();
+  var m = d.cal && d.cal.month ? d.cal.month : now.getMonth() + 1;
+  schState = { year: y, month: m, day: null, sel: { category: [], type: [], line: [], status: [] } };
+  return schState;
+}
+function schLow(x) { return String(x == null ? "" : x).trim().toLowerCase(); }
+function schNum(v) {
+  if (typeof v === "number") return isFinite(v) ? v : null;
+  var s = String(v == null ? "" : v).trim();
+  if (s === "") return null;
+  var n = Number(s);
+  return isFinite(n) ? n : null;
+}
+function schDate(v) {
+  if (typeof v === "number" && isFinite(v) && v > 1000) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+  var t = String(v == null ? "" : v).trim(), m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return m[0];
+  m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);
+  if (m) return m[3] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[1]).slice(-2);
+  return "";
+}
+function schTime(v) {
+  var n = typeof v === "number" ? v : null;
+  if (n !== null && isFinite(n)) { var f = ((n % 1) + 1) % 1, mins = Math.round(f * 1440) % 1440; return ("0" + Math.floor(mins / 60)).slice(-2) + ":" + ("0" + (mins % 60)).slice(-2); }
+  var m = String(v == null ? "" : v).trim().match(/^(\d{1,2}):(\d{2})/);
+  return m ? ("0" + m[1]).slice(-2) + ":" + m[2] : "";
+}
+function schMin(t) { var m = String(t || "").match(/^(\d{2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; }
+function schDay(iso) { return new Date(iso + "T00:00:00Z"); }
+function schIso(dt) { return dt.toISOString().slice(0, 10); }
+function schAddDays(iso, n) { var d = schDay(iso); d.setUTCDate(d.getUTCDate() + n); return schIso(d); }
+function schDiffDays(a, b) { return Math.round((schDay(b) - schDay(a)) / 86400000); }
+function schMonday(iso) { return schAddDays(iso, -((schDay(iso).getUTCDay() + 6) % 7)); }
+function schWeekdayName(iso) { return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][schDay(iso).getUTCDay()]; }
+function schMatches(ev, sel) { return SCH_GROUPS.every(function (g) { var s = sel[g[0]]; return !s.length || s.indexOf(ev[g[0]]) >= 0; }); }
+/* every occurrence of every event that falls in the month (repeats expanded), filtered by the slicers */
+function schOccurrences(events, year, month, sel) {
+  var first = year + "-" + ("0" + month).slice(-2) + "-01";
+  var dim = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  var days = [];
+  for (var i = 0; i < dim; i++) days.push(schAddDays(first, i));
+  var out = [];
+  events.forEach(function (ev) {
+    if (!ev.start || !schMatches(ev, sel)) return;
+    var rep = ev.repeat || "", every = ev.every > 0 ? ev.every : 1, end = ev.end && ev.end >= ev.start ? ev.end : ev.start;
+    days.forEach(function (day) {
+      var ok = false;
+      if (!rep) ok = day >= ev.start && day <= end;
+      else if (day >= ev.start && !(ev.until && day > ev.until)) {
+        if (rep === "Daily") ok = schDiffDays(ev.start, day) % every === 0;
+        else if (rep === "Weekly") {
+          var wds = ev.onDays && ev.onDays.length ? ev.onDays : [schWeekdayName(ev.start)];
+          var wd = schWeekdayName(day);
+          ok = wds.indexOf(wd) >= 0 && Math.floor(schDiffDays(schMonday(ev.start), schMonday(day)) / 7) % every === 0;
+        } else if (rep === "Monthly") {
+          var sd = schDay(ev.start), dd = schDay(day);
+          ok = dd.getUTCDate() === sd.getUTCDate() && ((dd.getUTCFullYear() - sd.getUTCFullYear()) * 12 + dd.getUTCMonth() - sd.getUTCMonth()) % every === 0;
+        }
+      }
+      if (ok) out.push({ date: day, ev: ev });
+    });
+  });
+  out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : schMin(a.ev.startTime) - schMin(b.ev.startTime); });
+  return out;
+}
+function schValues(events, key) {
+  var set = {};
+  events.forEach(function (ev) { if (ev[key]) set[ev[key]] = true; });
+  return Object.keys(set).sort();
+}
+function schBodyHtml() {
+  var d = schLoad(), st = schInitState(), evs = d.events;
+  var mname = SCH_MONTHS[st.month - 1].replace(/^./, function (c) { return c.toUpperCase(); });
+  var busy = d.cal && d.cal.busy ? d.cal.busy : 3;
+  var occ = schOccurrences(evs, st.year, st.month, st.sel);
+  var byDay = {};
+  occ.forEach(function (o) { (byDay[o.date] = byDay[o.date] || []).push(o); });
+  var html = "";
+  if (!evs.length) html += '<div class="muted-note" style="margin:8px 0;">No schedule yet. Tap <b>Import planner (Excel)</b> and choose the HT Meeting &amp; Training Planner file.</div>';
+  html += '<div class="sched-nav"><button class="ghost" type="button" data-sched-act="prev">◀</button><b>' + schEsc(mname) + " " + st.year + '</b><button class="ghost" type="button" data-sched-act="next">▶</button></div>';
+  SCH_GROUPS.forEach(function (g) {
+    var vals = schValues(evs, g[0]);
+    if (!vals.length) return;
+    html += '<div class="sched-slicer"><div class="sched-slicer-h">' + g[1] + '</div><div class="sched-chips">' +
+      '<button type="button" class="sched-chip' + (st.sel[g[0]].length ? "" : " on") + '" data-sched-act="all" data-group="' + g[0] + '">All</button>' +
+      vals.map(function (v) {
+        return '<button type="button" class="sched-chip' + (st.sel[g[0]].indexOf(v) >= 0 ? " on" : "") + '" data-sched-act="chip" data-group="' + g[0] + '" data-val="' + schEsc(v) + '">' + schEsc(v) + "</button>";
+      }).join("") + "</div></div>";
+  });
+  // month grid (Mon to Sun)
+  var first = st.year + "-" + ("0" + st.month).slice(-2) + "-01";
+  var dim = new Date(Date.UTC(st.year, st.month, 0)).getUTCDate();
+  var lead = (schDay(first).getUTCDay() + 6) % 7;
+  html += '<div class="sched-grid">' + ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(function (w) { return '<div class="sched-wd">' + w + "</div>"; }).join("");
+  for (var b = 0; b < lead; b++) html += '<div class="sched-day blank"></div>';
+  for (var n = 1; n <= dim; n++) {
+    var iso = schAddDays(first, n - 1), list = byDay[iso] || [], stats = {};
+    list.forEach(function (o) { stats[o.ev.status || "Planned"] = true; });
+    html += '<button type="button" class="sched-day' + (st.day === iso ? " on" : "") + (list.length > busy ? " busy" : "") + '" data-sched-act="day" data-date="' + iso + '">' +
+      "<span>" + n + "</span>" + (list.length ? "<i>" + list.length + "</i>" : "") +
+      '<div class="sched-dots">' + Object.keys(stats).map(function (s) { return '<span style="background:' + (SCH_STATUS_COL[s] || "#888") + '"></span>'; }).join("") + "</div></button>";
+  }
+  html += "</div>";
+  html += '<div class="muted-note" style="font-size:12px;margin-top:6px;">Red outline = busy day (more than ' + busy + ' events). Dots show status: <span style="color:#2F6DB5">Planned</span> · <span style="color:#2A7A56">Done</span> · <span style="color:#9A7B00">Postponed</span> · <span style="color:#C0392B">Cancelled</span></div>';
+  // day detail
+  if (st.day) {
+    var dl = byDay[st.day] || [];
+    html += '<div class="section-label" style="margin-top:12px;">' + schEsc(st.day) + " · " + dl.length + " event(s)</div>";
+    html += dl.length ? '<div class="sched-scroll"><table class="sched-table"><thead><tr><th>Time</th><th>Event</th><th>Line</th><th>Venue</th><th>Organiser</th><th>Persons</th><th>Status</th></tr></thead><tbody>' +
+      dl.map(function (o) {
+        var e = o.ev;
+        return "<tr><td style=\"white-space:nowrap;\">" + schEsc(e.startTime || "") + (e.endTime ? "–" + schEsc(e.endTime) : "") + "</td><td><b>" + schEsc(e.title) + "</b><div style=\"color:#666;\">" + schEsc(e.category) + " · " + schEsc(e.type) + (e.remarks ? " · " + schEsc(e.remarks) : "") + "</div></td><td>" + schEsc(e.line) + "</td><td>" + schEsc(e.venue) + "</td><td>" + schEsc(e.organiser) + "</td><td style=\"text-align:center;\">" + (e.persons || "–") + '</td><td style="color:' + (SCH_STATUS_COL[e.status] || "#333") + ';font-weight:700;">' + schEsc(e.status) + "</td></tr>";
+      }).join("") + "</tbody></table></div>" : '<div class="muted-note">No event on this day with the current filters.</div>';
+  }
+  // monthly summary by category (calendar days include repeats)
+  var cats = {};
+  occ.forEach(function (o) {
+    var c = o.ev.category || "–";
+    var r = cats[c] || (cats[c] = { Planned: 0, Done: 0, Postponed: 0, Cancelled: 0, days: 0, hours: 0, man: 0 });
+    var s = o.ev.status || "Planned";
+    if (r[s] !== undefined) r[s]++;
+    r.days++; r.hours += o.ev.hours || 0; r.man += (o.ev.hours || 0) * (o.ev.persons || 0);
+  });
+  var keys = Object.keys(cats).sort(), tot = { Planned: 0, Done: 0, Postponed: 0, Cancelled: 0, days: 0, hours: 0, man: 0 };
+  html += '<div class="section-label" style="margin-top:12px;">' + mname + " " + st.year + " · monthly summary</div>";
+  html += '<div class="sched-scroll"><table class="sched-table"><thead><tr><th>Category</th><th>Planned</th><th>Done</th><th>Postponed</th><th>Cancelled</th><th>Days (incl. repeats)</th><th>Hours</th><th>Man-hours</th></tr></thead><tbody>' +
+    (keys.length ? keys.map(function (k) {
+      var r = cats[k];
+      ["Planned", "Done", "Postponed", "Cancelled", "days", "hours", "man"].forEach(function (x) { tot[x] += r[x]; });
+      return "<tr><td><b>" + schEsc(k) + "</b></td><td>" + r.Planned + "</td><td>" + r.Done + "</td><td>" + r.Postponed + "</td><td>" + r.Cancelled + "</td><td>" + r.days + "</td><td>" + Math.round(r.hours * 100) / 100 + "</td><td>" + Math.round(r.man * 100) / 100 + "</td></tr>";
+    }).join("") + '<tr style="font-weight:700;"><td>Total</td><td>' + tot.Planned + "</td><td>" + tot.Done + "</td><td>" + tot.Postponed + "</td><td>" + tot.Cancelled + "</td><td>" + tot.days + "</td><td>" + Math.round(tot.hours * 100) / 100 + "</td><td>" + Math.round(tot.man * 100) / 100 + "</td></tr>" : '<tr><td colspan="8" class="muted-note">No events this month with the current filters.</td></tr>') +
+    "</tbody></table></div>";
+  var busyDays = Object.keys(byDay).filter(function (k) { return byDay[k].length > busy; }).length;
+  var peak = Object.keys(byDay).reduce(function (a, k) { return Math.max(a, byDay[k].length); }, 0);
+  html += '<div class="muted-note" style="font-size:12px;margin-top:6px;">Busy days: ' + busyDays + " · Peak events in one day: " + peak + "</div>";
+  // month list
+  if (occ.length) {
+    html += '<div class="section-label" style="margin-top:12px;">All events this month</div><div class="sched-scroll"><table class="sched-table"><thead><tr><th>Date</th><th>Time</th><th>Event</th><th>Line</th><th>Status</th></tr></thead><tbody>' +
+      occ.slice(0, 300).map(function (o) {
+        var e = o.ev;
+        return "<tr><td style=\"white-space:nowrap;\">" + schEsc(o.date.slice(8)) + "-" + schEsc(SCH_MONTHS[st.month - 1].slice(0, 3)) + "</td><td style=\"white-space:nowrap;\">" + schEsc(e.startTime || "") + "</td><td>" + schEsc(e.title) + "</td><td>" + schEsc(e.line) + '</td><td style="color:' + (SCH_STATUS_COL[e.status] || "#333") + ';">' + schEsc(e.status) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+  return html;
+}
+function schRerender() { document.querySelectorAll(".sched-body").forEach(function (el) { el.innerHTML = schBodyHtml(); }); }
+function schReadCalendar(rows) {
+  var out = { year: null, month: null, busy: null };
+  (rows || []).forEach(function (r) {
+    (r || []).forEach(function (c, j) {
+      var k = schLow(c), nxt = (r || [])[j + 1];
+      if (k === "year" && schNum(nxt) !== null) out.year = schNum(nxt);
+      if (k === "month") {
+        var t = schLow(nxt), mi = SCH_MONTHS.indexOf(t);
+        if (mi < 0 && t.length >= 3) mi = SCH_MONTHS.findIndex(function (m) { return m.indexOf(t) === 0; });
+        if (mi >= 0) out.month = mi + 1;
+      }
+      if (/^busy if/.test(k) && schNum(nxt) !== null) out.busy = schNum(nxt);
+    });
+  });
+  return out;
+}
+async function schImportFile(file) {
+  var ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (ext !== "xlsx" && ext !== "xlsm") throw new Error("Please choose the planner .xlsx or .xlsm file.");
+  var sheets = await readXlsx(await file.arrayBuffer(), true);
+  var calSh = sheets.filter(function (s) { return schLow(s.name) === "calendar"; })[0];
+  var logSh = sheets.filter(function (s) { return /schedule/i.test(String(s.name)); })[0];
+  if (!logSh) logSh = sheets.filter(function (s) { return (s.rows || []).some(function (r) { var c = (r || []).map(schLow); return c.indexOf("event id") >= 0 && c.indexOf("title") >= 0; }); })[0];
+  if (!logSh) throw new Error("The Schedule_Log sheet was not found in this file.");
+  var rows = logSh.rows || [];
+  var h = rows.findIndex(function (r) { var c = (r || []).map(schLow); return c.indexOf("title") >= 0 && c.indexOf("start date") >= 0; });
+  if (h < 0) throw new Error("Schedule_Log header row (Title, Start Date) not found.");
+  var head = rows[h].map(schLow);
+  var ix = function (name) { return head.indexOf(name); };
+  var C = { id: ix("event id"), title: ix("title"), category: ix("category"), type: ix("type"), start: ix("start date"), end: ix("end date"), st: ix("start time"), et: ix("end time"),
+    hours: ix("hours"), venue: ix("venue"), org: ix("organiser / trainer"), line: ix("line"), part: ix("participants"), persons: ix("no. of persons"), status: ix("status"),
+    remarks: ix("remarks"), repeat: ix("repeat"), every: ix("every"), days: ix("on days"), until: ix("repeat until") };
+  var cell = function (r, i) { return i >= 0 && r[i] != null ? r[i] : ""; };
+  var events = [];
+  rows.slice(h + 1).forEach(function (r, k) {
+    if (!r || !r.some(function (c) { return c !== null && c !== undefined && String(c).trim() !== ""; })) return;
+    var title = String(cell(r, C.title)).trim(), start = schDate(cell(r, C.start));
+    if (!title || !start) return;
+    var end = schDate(cell(r, C.end)) || start;
+    var st = schTime(cell(r, C.st)), et = schTime(cell(r, C.et));
+    var hv = schNum(cell(r, C.hours));
+    if (hv === null && st && et) hv = Math.round(((schMin(et) - schMin(st) + (schMin(et) < schMin(st) ? 1440 : 0)) / 60) * 100) / 100;
+    var rep = String(cell(r, C.repeat)).trim();
+    if (!rep || /^none$/i.test(rep)) rep = "";
+    rep = rep.replace(/^./, function (c) { return c.toUpperCase(); });
+    var until = schDate(cell(r, C.until)) || (rep && end > start ? end : "");
+    events.push({
+      id: String(cell(r, C.id)).trim() || ("EV" + ("00" + (k + 1)).slice(-3)),
+      title: title, category: String(cell(r, C.category)).trim(), type: String(cell(r, C.type)).trim(),
+      start: start, end: end, startTime: st, endTime: et, hours: hv === null ? 0 : hv,
+      venue: String(cell(r, C.venue)).trim(), organiser: String(cell(r, C.org)).trim(), line: String(cell(r, C.line)).trim(),
+      participants: String(cell(r, C.part)).trim(), persons: schNum(cell(r, C.persons)) || 0,
+      status: String(cell(r, C.status)).trim() || "Planned", remarks: String(cell(r, C.remarks)).trim(),
+      repeat: rep, every: schNum(cell(r, C.every)) || 1,
+      onDays: String(cell(r, C.days)).split(/[,;\s]+/).filter(Boolean).map(function (w) { return w.slice(0, 3).replace(/^./, function (c) { return c.toUpperCase(); }); }),
+      until: until
+    });
+  });
+  if (!events.length) throw new Error("No events with a title and start date were found.");
+  var cal = calSh ? schReadCalendar(calSh.rows || []) : null;
+  var old = schLoad();
+  if (old.events.length && !confirm("Replace the " + old.events.length + " events in the Schedule log with the " + events.length + " events in this file?")) return;
+  var d = { events: events, cal: cal && (cal.year || cal.month) ? { year: cal.year || new Date().getFullYear(), month: cal.month || new Date().getMonth() + 1, busy: cal.busy || 3 } : old.cal, updated: new Date().toISOString() };
+  schSave(d);
+  schState = null;
+  schRerender();
+  toast(events.length + " events imported from the planner");
+}
+window.scheduleReload = function () { schRerender(); };
+if (!window.__schBound) {
+  window.__schBound = true;
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-sched-act]");
+    if (!b) return;
+    var st = schInitState(), act = b.getAttribute("data-sched-act");
+    if (act === "prev") { st.month--; if (st.month < 1) { st.month = 12; st.year--; } st.day = null; }
+    else if (act === "next") { st.month++; if (st.month > 12) { st.month = 1; st.year++; } st.day = null; }
+    else if (act === "day") { var dd = b.getAttribute("data-date"); st.day = st.day === dd ? null : dd; }
+    else if (act === "chip") {
+      var g = b.getAttribute("data-group"), v = b.getAttribute("data-val"), arr = st.sel[g], i = arr.indexOf(v);
+      if (i >= 0) arr.splice(i, 1); else arr.push(v);
+    }
+    else if (act === "all") st.sel[b.getAttribute("data-group")] = [];
+    else return;
+    schRerender();
+  });
+}
+if (!document.getElementById("sched-style")) {
+  var schStyle = document.createElement("style");
+  schStyle.id = "sched-style";
+  schStyle.textContent = ".sched-tools{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}" +
+    ".sched-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0}" +
+    ".sched-nav button{min-width:44px}" +
+    ".sched-slicer{margin:6px 0}.sched-slicer-h{font-size:12px;font-weight:700;opacity:.7;margin-bottom:4px}" +
+    ".sched-chips{display:flex;flex-wrap:wrap;gap:6px}" +
+    ".sched-chip{border:1px solid #9aa;border-radius:16px;padding:4px 10px;background:transparent;color:inherit;font-size:12px;cursor:pointer}" +
+    ".sched-chip.on{background:#2F6DB5;border-color:#2F6DB5;color:#fff}" +
+    ".sched-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:8px}" +
+    ".sched-wd{font-size:11px;text-align:center;opacity:.7}" +
+    ".sched-day{position:relative;min-height:46px;border:1px solid rgba(128,128,128,.35);border-radius:8px;background:transparent;color:inherit;padding:3px;text-align:left;font-size:12px;cursor:pointer}" +
+    ".sched-day.blank{border:none;cursor:default}.sched-day.busy{box-shadow:inset 0 0 0 2px #C0392B}.sched-day.on{background:rgba(47,109,181,.18)}" +
+    ".sched-day i{font-style:normal;position:absolute;right:4px;top:3px;font-size:11px;font-weight:700}" +
+    ".sched-dots span{display:inline-block;width:7px;height:7px;border-radius:50%;margin:1px}" +
+    ".sched-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}" +
+    ".sched-table th,.sched-table td{border-bottom:1px solid rgba(128,128,128,.25);padding:4px;text-align:left;vertical-align:top}" +
+    ".sched-scroll{overflow-x:auto}";
+  document.head.appendChild(schStyle);
+}
+SCREENS['schedule-log/schedule-log'] = function (el) {
+  el.innerHTML = '<div class="sched-screen"><div class="sched-tools">' +
+    '<button class="ghost add-btn" type="button" id="sched-import-btn">⬆ Import planner (Excel)</button>' +
+    '<input type="file" id="sched-file" accept=".xlsx,.xlsm" style="display:none;" />' +
+    '<button class="ghost add-btn" type="button" id="sched-sync-btn">⟳ Sync schedule</button></div>' +
+    '<div class="sched-body"></div></div>';
+  el.querySelector("#sched-import-btn").addEventListener("click", function () { el.querySelector("#sched-file").click(); });
+  el.querySelector("#sched-file").addEventListener("change", async function () {
+    var file = this.files[0];
+    this.value = "";
+    if (!file) return;
+    try { await schImportFile(file); } catch (e) { alert(e && e.message ? e.message : "Could not read this file."); }
+  });
+  el.querySelector("#sched-sync-btn").addEventListener("click", function () {
+    var b = document.getElementById("syncNowBtn");
+    if (b) { b.click(); toast("Syncing schedule..."); } else toast("Sync is not available here");
+  });
+  el.querySelector(".sched-body").innerHTML = schBodyHtml();
+};
+function dashScheduleHtml() {
+  return '<div class="card"><div class="section-label">Meeting &amp; training planner · from Schedule log</div>' +
+    '<div class="muted-note" style="font-size:12px;">Month, slicer filters and the monthly summary come from the planner file imported in the Schedule log.</div></div>' +
+    '<div class="sched-body">' + schBodyHtml() + "</div>";
+}
+SCREENS['ht-dashboard/schedule-summary'] = dashScreen(dashScheduleHtml, "Schedule summary");
+
 
 /* ---- Date-range share for these schematics: list (changes in the period) and schematic picture ---- */
 const SP_SHARE = {
